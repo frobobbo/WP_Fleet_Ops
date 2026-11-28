@@ -1,4 +1,4 @@
-"""Observation rows should open the exact account's existing scoped report."""
+"""Dashboard account shortcuts should open the exact account's scoped report."""
 import importlib
 import warnings
 from contextlib import closing
@@ -125,3 +125,91 @@ def test_empty_inventory_does_not_offer_observation_account_links(link_client):
     assert 'class="client-report-link"' not in response.text
     assert 'href="/report"' in response.text
     assert main.store.list_sites() == []
+
+
+class GapAccountLinkParser(AccountLinkParser):
+    """Collect account shortcuts only inside the monitoring-gap disclosure."""
+
+    def __init__(self):
+        super().__init__()
+        self.links = []
+        self._in_gaps = False
+
+    def handle_starttag(self, tag, attrs):
+        super().handle_starttag(tag, attrs)
+        attrs = dict(attrs)
+        if tag == "details" and attrs.get("id") == "monitoring-gaps":
+            self._in_gaps = True
+        elif tag == "a" and self._in_gaps:
+            self._link = {"attrs": attrs, "text": ""}
+            self.links.append(self._link)
+
+    def handle_endtag(self, tag):
+        super().handle_endtag(tag)
+        if tag == "details":
+            self._in_gaps = False
+
+
+@pytest.mark.parametrize("account", [
+    "New Client", 'Church & Mission + East /? #1 = "Care" <ops>', "Église 東京", "",
+])
+@pytest.mark.parametrize("state", ["registry_only", "stale_snapshot", "stale_care"])
+def test_monitoring_gap_account_links_preserve_scope_and_evidence(link_client, monkeypatch, account, state):
+    client, main = link_client
+    url = "https://gap-link.example"
+    if state == "registry_only":
+        main.store.upsert_site("Selected Gap", url, account)
+    else:
+        capture(client, "Selected Gap", url, account)
+        table, timestamp = (("snapshots", "captured_at") if state == "stale_snapshot"
+                            else ("care_checks", "checked_at"))
+        with closing(main.store._connect()) as connection, connection:
+            connection.execute(f"update {table} set {timestamp} = '2000-01-01 00:00:00'")
+    capture(client, "Outside Site", "https://outside-gap-link.example", "Outside Client")
+    before = (main.store.list_sites(), main.store.latest_dashboard(), main.store.latest_care_checks())
+    summary = client.get("/api/summary").json()
+
+    def unexpected_probe(*args, **kwargs):
+        pytest.fail("Dashboard and report navigation must not run site checks.")
+
+    monkeypatch.setattr(main, "fetch_basic_site_check", unexpected_probe)
+    response = client.get("/")
+    assert response.status_code == 200
+    parser = GapAccountLinkParser()
+    parser.feed(response.text)
+    assert len(parser.links) == 1, "Every evidence gap needs an account report shortcut."
+    link = parser.links[0]
+    label = account or "Unassigned"
+    assert link["text"] == label
+    attrs = link["attrs"]
+    assert "client-report-link" in attrs.get("class", "").split()
+    assert attrs.get("aria-label") == f"Open client report for {label}"
+    assert "target" not in attrs and "onclick" not in attrs
+    target = urlsplit(attrs["href"])
+    assert not target.scheme and not target.netloc and not target.fragment
+    assert target.path == "/report"
+    assert parse_qs(target.query, strict_parsing=True) == {"client": [label]}
+    assert "ops" not in parser.tags, "Account labels must remain escaped text."
+    report = client.get(attrs["href"])
+    assert report.status_code == 200
+    assert "Selected Gap" in report.text and "Outside Site" not in report.text
+    assert "Sites reviewed: 0" in report.text
+    assert "Monitoring gaps: 1" in report.text
+    assert (main.store.list_sites(), main.store.latest_dashboard(), main.store.latest_care_checks()) == before
+    after = client.get("/api/summary").json()
+    assert {key: value for key, value in summary.items() if key != "generated_at"} == {
+        key: value for key, value in after.items() if key != "generated_at"
+    }
+
+
+def test_current_and_empty_inventories_do_not_offer_gap_account_links(link_client):
+    client, _ = link_client
+    for populated in (False, True):
+        if populated:
+            capture(client, "Current Site", "https://current-gap-link.example", "Current Client")
+        response = client.get("/")
+        assert response.status_code == 200
+        parser = GapAccountLinkParser()
+        parser.feed(response.text)
+        assert parser.links == []
+        assert 'id="monitoring-gaps"' not in response.text

@@ -197,6 +197,12 @@ evidence freshness and account scoping. Opening a report does not run checks or
 change saved data, and the full-fleet export and account selector remain available.
 Report scoping is not an authentication or tenant-authorization boundary.
 
+The **Monitoring evidence** gap list also links each site's client label to the
+same scoped report, including registry-only sites awaiting their first observation.
+These escaped, same-origin shortcuts preserve account names and **Unassigned**;
+reports retain their monitoring gaps rather than treating missing or stale evidence
+as current health. Opening a shortcut does not run checks or change saved data.
+
 The fleet snapshot table includes **Recorded headers**, showing the saved
 security-header count as `0 of 3` through `3 of 3`. This neutral observation is
 not a security-coverage assessment: a count alone does not establish effective

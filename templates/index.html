@@ -175,7 +175,7 @@
         <ul class="evidence-gaps">
           {% for site in monitoring_gaps %}
           <li data-site-url="{{ site.url }}">
-            <strong>{{ site.name }}</strong> · {{ site.client }}
+            <strong>{{ site.name }}</strong> · <a class="client-report-link" href="/report?{{ {'client': site.client or 'Unassigned'}|urlencode }}" aria-label="Open client report for {{ site.client or 'Unassigned' }}">{{ site.client or 'Unassigned' }}</a>
             <p class="mono">{{ site.url }}</p>
             <p>Fleet snapshot: {{ site.snapshot_freshness|replace('_', ' ') }} · Care check: {{ site.care_check_freshness|replace('_', ' ') }}</p>
             <p>Recorded fleet timestamp: <span class="mono">{{ site.latest_snapshot_at or 'Unavailable' }}</span></p>
