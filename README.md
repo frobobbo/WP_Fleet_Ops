@@ -123,6 +123,14 @@ choice, preserves the selected site after preparation, and is omitted for an
 empty registry. Like the gap shortcuts, it only prepares editable identity fields;
 it does not copy measurements, run checks, or save evidence.
 
+Each fleet-table row offers **Prepare snapshot**, and each care-table row offers
+**Prepare care check**, opening the matching form with that site's registered
+identity. These underlined, same-origin links remain available for historical
+observations. Accessible names include the site name and URL to distinguish
+same-name sites. Like the picker, they do not copy old measurements, contact the
+monitored site, or save evidence; operators must verify measurements and submit
+explicitly. Empty tables do not show preparation shortcuts.
+
 Numeric observation controls advertise the same nonnegative ranges as server
 validation. Latency, certificate lifetime, update counts, and backup age use the
 shared signed 64-bit SQLite maximum; HTTP status keeps its 0–599 bounds and

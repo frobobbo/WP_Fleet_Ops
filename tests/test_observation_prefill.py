@@ -26,6 +26,7 @@ class PrefillParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.inputs = {}
         self.links = []
+        self.table_links = []
         self.forms = []
         self.tags = []
         self.selects = []
@@ -40,6 +41,8 @@ class PrefillParser(HTMLParser):
             self.inputs[attrs["id"]] = attrs
         elif tag == "a" and "observation-prefill-link" in (attrs.get("class") or "").split():
             self.links.append(attrs)
+        elif tag == "a" and "table-observation-link" in (attrs.get("class") or "").split():
+            self.table_links.append(attrs)
         elif tag == "form":
             self.forms.append(attrs)
         elif tag == "select":
@@ -272,3 +275,67 @@ def test_empty_registry_omits_observation_picker(prefill_client):
     parser = parse(client.get("/"))
     assert not any(form.get("id") == "observation-picker-form" for form in parser.forms)
     assert not any(item["attrs"].get("id") == "observation-picker-site" for item in parser.selects)
+
+
+@pytest.mark.parametrize("historical_source", [None, "snapshot", "care"])
+def test_table_shortcuts_prepare_matching_forms_without_refreshing_evidence(
+    prefill_client, monkeypatch, historical_source,
+):
+    client, main = prefill_client
+    name = '<img src=x onerror=alert(1)> Église & "Care"'
+    account = 'Mission & "Partners" <ops>'
+    urls = [
+        'https://table-prefill.example/path?a=1&b=%22review%22+plus',
+        'https://other-table-prefill.example',
+    ]
+    for url in urls:
+        saved = client.post("/snapshot", data={
+            "name": name, "url": url, "client": account, "uptime_ok": "true",
+            "ssl_days": 4, "wp_updates": 8, "backup_age_hours": 96,
+            "response_ms": 3000, "security_header_count": 1,
+        }, follow_redirects=False)
+        assert saved.status_code == 303
+    if historical_source:
+        table, field = (
+            ("snapshots", "captured_at") if historical_source == "snapshot"
+            else ("care_checks", "checked_at")
+        )
+        with closing(main.store._connect()) as connection, connection:
+            connection.execute(f"update {table} set {field} = '2000-01-01 00:00:00'")
+    before = evidence(main)
+
+    def unexpected_probe(*args, **kwargs):
+        pytest.fail("A table shortcut must not contact the monitored site.")
+
+    monkeypatch.setattr(main, "fetch_basic_site_check", unexpected_probe)
+    defaults = parse(client.get("/"))
+    assert len(defaults.table_links) == 4
+    for index, fragment in enumerate(("snapshot", "care-form")):
+        links = defaults.table_links[index * 2:(index + 1) * 2]
+        assert {parse_qs(urlsplit(link["href"]).query)["site"][0] for link in links} == set(urls)
+        for link in links:
+            target = urlsplit(link["href"])
+            assert not target.scheme and not target.netloc and target.path == "/"
+            assert target.fragment == fragment
+            query = parse_qs(target.query, strict_parsing=True)
+            assert set(query) == {"site"} and len(query["site"]) == 1
+            label = "fleet snapshot" if fragment == "snapshot" else "care check"
+            assert link.get("aria-label") == f"Prepare {label} for {name} ({query['site'][0]})"
+            assert "target" not in link and "download" not in link
+            prepared = parse(client.get(link["href"]))
+            for prefix in ("care", "snapshot"):
+                for field, expected in (("name", name), ("url", query["site"][0]), ("client", account)):
+                    assert prepared.inputs[f"{prefix}-{field}"]["value"] == expected
+            for key, attrs in defaults.inputs.items():
+                if key not in {f"{prefix}-{field}" for prefix in ("care", "snapshot")
+                               for field in ("name", "url", "client")}:
+                    assert prepared.inputs[key] == attrs
+            assert "img" not in prepared.tags and "ops" not in prepared.tags
+    assert evidence(main) == before
+
+
+def test_empty_observation_tables_have_no_preparation_shortcuts(prefill_client):
+    client, main = prefill_client
+    assert parse(client.get("/")).table_links == []
+    main.store.upsert_site("Registry only", "https://registry-table.example", "")
+    assert parse(client.get("/")).table_links == []

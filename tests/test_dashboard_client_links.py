@@ -86,8 +86,10 @@ def test_observation_account_links_preserve_scope_and_evidence(link_client, acco
     assert len(parser.tables) == 2
     label = account or "Unassigned"
     for table in parser.tables:
-        assert len(table["links"]) == 2, "Every observed row should link its account, not its site."
-        selected = next(link for link in table["links"] if link["text"] == label)
+        account_links = [link for link in table["links"]
+                         if urlsplit(link["attrs"]["href"]).path == "/report"]
+        assert len(account_links) == 2, "Every observed row should retain its account report link."
+        selected = next(link for link in account_links if link["text"] == label)
         attrs = selected["attrs"]
         assert "client-report-link" in attrs.get("class", "").split()
         assert attrs.get("aria-label") == f"Open client report for {label}"
