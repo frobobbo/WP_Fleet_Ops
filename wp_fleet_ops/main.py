@@ -6954,7 +6954,8 @@ def api_account_agenda(limit: int = 10):
 
 
 @app.get("/", response_class=HTMLResponse)
-def index(request: Request):
+def index(request: Request, site: str | None = None):
+    selected_url = normalize_site_url(site) if site is not None else None
     now = datetime.now(timezone.utc)
     fleet_rows = store.latest_dashboard()
     snapshot_freshness_by_url = {}
@@ -7017,24 +7018,29 @@ def index(request: Request):
             if check["evidence_status"] == "current" else "unknown"
         )
     sites = store.list_sites()
+    # Prefill identity only from the existing registry, never from arbitrary
+    # query metadata or saved measurements. Opening a form is a read-only step.
+    selected_site = next((item for item in sites if item["url"] == selected_url), None)
+    if selected_url is not None and selected_site is None:
+        raise HTTPException(status_code=404, detail="Site not found.")
     # Reuse the dashboard's existing reads and observation clock so this list
     # agrees with the summary, including sites with no observations yet.
     snapshot_timestamps_by_url = {row["url"]: row.get("captured_at") for row in fleet_rows}
     care_timestamps_by_url = {check["url"]: check.get("checked_at") for check in care_checks}
     monitoring_gaps = []
-    for site in sites:
-        snapshot_freshness = snapshot_freshness_by_url.get(site["url"], "missing")
-        care_check_freshness = care_check_freshness_by_url.get(site["url"], "missing")
+    for registered_site in sites:
+        snapshot_freshness = snapshot_freshness_by_url.get(registered_site["url"], "missing")
+        care_check_freshness = care_check_freshness_by_url.get(registered_site["url"], "missing")
         if snapshot_freshness == care_check_freshness == "current":
             continue
         monitoring_gaps.append({
-            "name": site["name"],
-            "url": site["url"],
-            "client": site.get("client") or "Unassigned",
+            "name": registered_site["name"],
+            "url": registered_site["url"],
+            "client": registered_site.get("client") or "Unassigned",
             "snapshot_freshness": snapshot_freshness,
             "care_check_freshness": care_check_freshness,
-            "latest_snapshot_at": snapshot_timestamps_by_url.get(site["url"]),
-            "latest_care_check_at": care_timestamps_by_url.get(site["url"]),
+            "latest_snapshot_at": snapshot_timestamps_by_url.get(registered_site["url"]),
+            "latest_care_check_at": care_timestamps_by_url.get(registered_site["url"]),
             "recommended_action": _monitoring_coverage_action(snapshot_freshness, care_check_freshness),
         })
     monitoring_gaps.sort(key=lambda site: (site["client"].casefold(), site["name"].casefold(), site["url"]))
@@ -7047,6 +7053,7 @@ def index(request: Request):
             "fleet_rows": fleet_rows,
             "care_checks": care_checks,
             "sites": sites,
+            "selected_site": selected_site,
             "monitoring_gaps": monitoring_gaps,
             # Registry-only accounts still need reports explaining evidence gaps.
             "report_clients": sorted(

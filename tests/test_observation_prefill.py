@@ -1,0 +1,189 @@
+"""Preparing an observation copies registry identity, never historical telemetry."""
+import importlib
+import warnings
+from contextlib import closing
+from html.parser import HTMLParser
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+
+
+@pytest.fixture
+def prefill_client(tmp_path, monkeypatch):
+    monkeypatch.setenv("WP_FLEET_OPS_DB", str(tmp_path / "prefill.sqlite3"))
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="Using `httpx` with `starlette.testclient` is deprecated.*")
+        from fastapi.testclient import TestClient
+    import wp_fleet_ops.main as main
+
+    importlib.reload(main)
+    with TestClient(main.app) as client:
+        yield client, main
+
+
+class PrefillParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.inputs = {}
+        self.links = []
+        self.forms = []
+        self.tags = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        self.tags.append(tag)
+        if tag == "input" and "id" in attrs:
+            self.inputs[attrs["id"]] = attrs
+        elif tag == "a" and "observation-prefill-link" in (attrs.get("class") or "").split():
+            self.links.append(attrs)
+        elif tag == "form":
+            self.forms.append(attrs)
+
+
+def parse(response):
+    assert response.status_code == 200
+    parser = PrefillParser()
+    parser.feed(response.text)
+    return parser
+
+
+def evidence(main):
+    return main.store.list_sites(), main.store.latest_dashboard(), main.store.latest_care_checks()
+
+
+@pytest.mark.parametrize("account", ['Église & "Mission" <ops>', ""])
+@pytest.mark.parametrize("observed", [False, True])
+def test_prefill_uses_registered_identity_without_copying_observations(
+    prefill_client, monkeypatch, account, observed,
+):
+    client, main = prefill_client
+    name = '<img src=x onerror=alert(1)> Église & "Care"'
+    url = 'https://prefill.example/path?a=1&b=%22review%22+plus'
+    if observed:
+        response = client.post("/snapshot", data={
+            "name": name, "url": url, "client": account, "ssl_days": 4,
+            "wp_updates": 8, "backup_age_hours": 96, "response_ms": 3000,
+            "security_header_count": 1,
+        }, follow_redirects=False)
+        assert response.status_code == 303
+    else:
+        main.store.upsert_site(name, url, account)
+    main.store.upsert_site("Other Site", "https://other-prefill.example", "Other Account")
+    before = evidence(main)
+    defaults = parse(client.get("/"))
+
+    def unexpected_probe(*args, **kwargs):
+        pytest.fail("Preparing a form must not contact the monitored site.")
+
+    monkeypatch.setattr(main, "fetch_basic_site_check", unexpected_probe)
+    # A query string cannot override the selected site's registry metadata.
+    response = client.get("/", params={"site": url, "name": "Injected", "client": "Injected"})
+    parser = parse(response)
+    for prefix in ("care", "snapshot"):
+        for field, expected in (("name", name), ("url", url), ("client", account)):
+            control = parser.inputs[f"{prefix}-{field}"]
+            assert control.get("value") == expected
+            assert not {"disabled", "readonly", "autofocus"}.intersection(control)
+    for key, attrs in defaults.inputs.items():
+        if key not in {f"{prefix}-{field}" for prefix in ("care", "snapshot")
+                       for field in ("name", "url", "client")}:
+            assert parser.inputs[key] == attrs, "Historical telemetry must not become a new observation."
+    assert parser.forms == defaults.forms
+    assert "Forms prepared for" in response.text
+    assert 'href="/#care-form"' in response.text
+    assert name not in response.text and "img" not in parser.tags and "ops" not in parser.tags
+    assert "Other Site" in response.text, "Prefill is not dashboard filtering or an authorization boundary."
+    assert evidence(main) == before
+
+
+def test_prefill_normalizes_a_known_site_and_reuses_inventory_reads(prefill_client, monkeypatch):
+    client, main = prefill_client
+    main.store.upsert_site("Known", "https://known-prefill.example/path", "Known Client")
+    calls = {"list_sites": 0, "latest_dashboard": 0, "latest_care_checks": 0}
+    for method in calls:
+        original = getattr(main.store, method)
+
+        def counted(*args, _method=method, _original=original, **kwargs):
+            calls[_method] += 1
+            return _original(*args, **kwargs)
+
+        monkeypatch.setattr(main.store, method, counted)
+    parser = parse(client.get("/", params={"site": "HTTPS://KNOWN-PREFILL.EXAMPLE:443/path"}))
+    assert parser.inputs["care-url"]["value"] == "https://known-prefill.example/path"
+    assert calls == {method: 1 for method in calls}
+
+
+@pytest.mark.parametrize("value, expected_status", [
+    ("https://not-registered.example", 404), ("", 422),
+    ("javascript:alert(1)", 422), ("https://bad_host.example", 422),
+    ("https://prefill.example/" + "x" * 2048, 422),
+])
+def test_invalid_or_unknown_prefill_cannot_invent_registry_identity(prefill_client, value, expected_status):
+    client, main = prefill_client
+    before = evidence(main)
+    response = client.get("/", params={"site": value})
+    assert response.status_code == expected_status
+    assert set(response.json()) == {"detail"}
+    assert evidence(main) == before
+
+
+@pytest.mark.parametrize("gap", ["registry_only", "snapshot", "care", "both"])
+def test_monitoring_gap_shortcut_prepares_the_needed_observation(prefill_client, gap):
+    client, main = prefill_client
+    url = "https://gap-prefill.example/path?a=1&b=two+three"
+    if gap == "registry_only":
+        main.store.upsert_site("Gap Site", url, "Gap Account")
+    else:
+        response = client.post("/snapshot", data={
+            "name": "Gap Site", "url": url, "client": "Gap Account", "uptime_ok": "true",
+            "ssl_days": 90, "wp_updates": 0, "backup_age_hours": 12,
+            "response_ms": 100, "security_header_count": 3,
+        }, follow_redirects=False)
+        assert response.status_code == 303
+        with closing(main.store._connect()) as connection, connection:
+            if gap in {"snapshot", "both"}:
+                connection.execute("update snapshots set captured_at = '2000-01-01 00:00:00'")
+            if gap in {"care", "both"}:
+                connection.execute("update care_checks set checked_at = '2000-01-01 00:00:00'")
+    before = evidence(main)
+    parser = parse(client.get("/"))
+    assert len(parser.links) == 1
+    link = parser.links[0]
+    target = urlsplit(link["href"])
+    assert not target.scheme and not target.netloc
+    assert target.path == "/"
+    assert parse_qs(target.query, strict_parsing=True) == {"site": [url]}
+    assert target.fragment == ("snapshot" if gap == "snapshot" else "care-form")
+    assert link.get("aria-label") == "Prepare observation for Gap Site"
+    prepared = parse(client.get(link["href"]))
+    assert prepared.inputs["care-name"]["value"] == "Gap Site"
+    assert prepared.inputs["snapshot-client"]["value"] == "Gap Account"
+    assert evidence(main) == before
+
+
+def test_default_dashboard_keeps_empty_identity_fields_and_no_preparation_notice(prefill_client):
+    client, _ = prefill_client
+    response = client.get("/")
+    parser = parse(response)
+    assert parser.links == []
+    assert "Forms prepared for" not in response.text
+    for prefix in ("care", "snapshot"):
+        for field in ("name", "url", "client"):
+            assert not parser.inputs[f"{prefix}-{field}"].get("value")
+
+
+def test_operator_can_submit_prepared_form_with_new_measurements(prefill_client):
+    client, main = prefill_client
+    main.store.upsert_site("Existing Site", "https://save-prefill.example", "Existing Client")
+    parser = parse(client.get("/", params={"site": "https://save-prefill.example"}))
+    payload = {attrs["name"]: attrs.get("value", "") for key, attrs in parser.inputs.items()
+               if key.startswith("snapshot-")}
+    payload.update(ssl_days="7", wp_updates="5", backup_age_hours="80", response_ms="2000")
+    saved = client.post("/snapshot", data=payload, follow_redirects=False)
+    assert saved.status_code == 303 and saved.headers["location"] == "/"
+    assert main.store.health_counts() == {"sites": 1, "care_checks": 1, "fleet_snapshots": 1}
+    row = main.store.latest_dashboard()[0]
+    assert (row["name"], row["url"], row["client"]) == (
+        "Existing Site", "https://save-prefill.example", "Existing Client",
+    )
+    assert (row["ssl_days"], row["wp_updates"], row["backup_age_hours"], row["response_ms"]) == (7, 5, 80, 2000)

@@ -105,6 +105,16 @@ Visible, screen-reader-associated help explains the HTTPS default. Required
 fields, length limits, registry suggestions, and server-side URL safety checks
 are unchanged; unsupported schemes and malformed addresses remain rejected.
 
+Each monitoring gap offers **Prepare observation**, opening the relevant form
+with that registered site's name, URL, and client already filled in. A snapshot-only
+gap opens the snapshot form; a care or combined gap opens the care form. Both
+forms retain editable identity fields, unchanged measurement defaults, and explicit
+submission buttons: preparation does not copy historical telemetry, run probes,
+or save evidence. **Clear selection** restores blank identity fields. Integrations
+can use `/?site=<registered URL>`; the URL is normalized, unknown sites return
+`404`, and invalid URLs return `422`. This is form preparation, not dashboard
+filtering or an authentication/tenant-authorization boundary.
+
 Numeric observation controls advertise the same nonnegative ranges as server
 validation. Latency, certificate lifetime, update counts, and backup age use the
 shared signed 64-bit SQLite maximum; HTTP status keeps its 0–599 bounds and

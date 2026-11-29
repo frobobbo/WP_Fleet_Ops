@@ -140,7 +140,7 @@ class GapAccountLinkParser(AccountLinkParser):
         attrs = dict(attrs)
         if tag == "details" and attrs.get("id") == "monitoring-gaps":
             self._in_gaps = True
-        elif tag == "a" and self._in_gaps:
+        elif tag == "a" and self._in_gaps and "client-report-link" in attrs.get("class", "").split():
             self._link = {"attrs": attrs, "text": ""}
             self.links.append(self._link)
 
