@@ -266,7 +266,7 @@ def test_dashboard_controls_have_unique_ids_and_explicit_visible_labels(form_cli
     parser = dashboard_forms(client)
     assert len(parser.ids) == len(set(parser.ids)), "Dashboard IDs must be unique across forms."
     controls = [control for form in parser.forms for control in form["controls"]]
-    assert len(controls) == (19 if registered else 18)
+    assert len(controls) == (20 if registered else 18)
     for control in controls:
         identifier = control.get("id")
         assert identifier, f"{control['name']} is missing a label target ID."
@@ -291,6 +291,7 @@ def test_dashboard_forms_are_named_by_unique_visible_headings(form_client, regis
     }
     if registered:
         expected["/report"] = ("client-report-heading", "Client report", "get")
+        expected["/#care-form"] = ("observation-picker-heading", "Prepare observation", "get")
     assert len(parser.forms) == len(expected)
     assert len(parser.ids) == len(set(parser.ids))
     for form in parser.forms:

@@ -115,6 +115,14 @@ can use `/?site=<registered URL>`; the URL is normalized, unknown sites return
 `404`, and invalid URLs return `422`. This is form preparation, not dashboard
 filtering or an authentication/tenant-authorization boundary.
 
+The **Prepare observation** selector also lists every registered site, including
+sites with current evidence, so routine refreshes do not require retyping names,
+URLs, or accounts. Each option includes the site name, account (or **Unassigned**),
+and URL to distinguish same-name sites. The labeled GET form requires an explicit
+choice, preserves the selected site after preparation, and is omitted for an
+empty registry. Like the gap shortcuts, it only prepares editable identity fields;
+it does not copy measurements, run checks, or save evidence.
+
 Numeric observation controls advertise the same nonnegative ranges as server
 validation. Latency, certificate lifetime, update counts, and backup age use the
 shared signed 64-bit SQLite maximum; HTTP status keeps its 0–599 bounds and

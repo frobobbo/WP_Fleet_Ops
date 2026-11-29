@@ -28,6 +28,10 @@ class PrefillParser(HTMLParser):
         self.links = []
         self.forms = []
         self.tags = []
+        self.selects = []
+        self.labels = []
+        self._select = None
+        self._option = None
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
@@ -38,6 +42,24 @@ class PrefillParser(HTMLParser):
             self.links.append(attrs)
         elif tag == "form":
             self.forms.append(attrs)
+        elif tag == "select":
+            self._select = {"attrs": attrs, "options": []}
+            self.selects.append(self._select)
+        elif tag == "option" and self._select is not None:
+            self._option = {"attrs": attrs, "text": ""}
+            self._select["options"].append(self._option)
+        elif tag == "label":
+            self.labels.append(attrs)
+
+    def handle_data(self, data):
+        if self._option is not None:
+            self._option["text"] += data
+
+    def handle_endtag(self, tag):
+        if tag == "option":
+            self._option = None
+        elif tag == "select":
+            self._select = None
 
 
 def parse(response):
@@ -187,3 +209,66 @@ def test_operator_can_submit_prepared_form_with_new_measurements(prefill_client)
         "Existing Site", "https://save-prefill.example", "Existing Client",
     )
     assert (row["ssl_days"], row["wp_updates"], row["backup_age_hours"], row["response_ms"]) == (7, 5, 80, 2000)
+
+
+@pytest.mark.parametrize("observed", [False, True])
+def test_site_picker_prepares_any_registered_site_without_refreshing_evidence(
+    prefill_client, monkeypatch, observed,
+):
+    client, main = prefill_client
+    name = '<img src=x onerror=alert(1)> Église & "Care"'
+    account = 'Mission & "Partners" <ops>'
+    url = 'https://picker.example/path?a=1&b=%22review%22+plus'
+    if observed:
+        response = client.post("/snapshot", data={
+            "name": name, "url": url, "client": account, "uptime_ok": "true",
+            "ssl_days": 90, "wp_updates": 0, "backup_age_hours": 12,
+            "response_ms": 100, "security_header_count": 3,
+        }, follow_redirects=False)
+        assert response.status_code == 303
+    else:
+        main.store.upsert_site(name, url, account)
+    # Same-name sites must be distinguishable by URL and account.
+    main.store.upsert_site(name, "https://other-picker.example", "")
+    before = evidence(main)
+
+    def unexpected_probe(*args, **kwargs):
+        pytest.fail("Choosing a registered site must not run a network check.")
+
+    monkeypatch.setattr(main, "fetch_basic_site_check", unexpected_probe)
+    response = client.get("/")
+    parser = parse(response)
+    forms = [form for form in parser.forms if form.get("id") == "observation-picker-form"]
+    assert len(forms) == 1
+    form = forms[0]
+    assert form["method"] == "get" and form["action"] == "/#care-form"
+    assert form["aria-labelledby"] == "observation-picker-heading"
+    assert '<h3 id="observation-picker-heading">Prepare observation</h3>' in response.text
+    selects = [item for item in parser.selects if item["attrs"].get("id") == "observation-picker-site"]
+    assert len(selects) == 1
+    selector = selects[0]
+    assert selector["attrs"]["name"] == "site" and "required" in selector["attrs"]
+    assert {"for": "observation-picker-site"} in parser.labels
+    assert selector["options"][0]["attrs"]["value"] == ""
+    options = selector["options"][1:]
+    assert [option["attrs"]["value"] for option in options] == [site["url"] for site in before[0]]
+    assert [option["text"] for option in options] == [
+        f"{site['name']} · {site['client'] or 'Unassigned'} · {site['url']}" for site in before[0]
+    ]
+    assert not any("selected" in option["attrs"] for option in options)
+    assert "img" not in parser.tags and "ops" not in parser.tags
+    prepared = parse(client.get("/", params={selector["attrs"]["name"]: url}))
+    assert prepared.inputs["care-name"]["value"] == name
+    assert prepared.inputs["snapshot-client"]["value"] == account
+    selected = next(item for item in prepared.selects
+                    if item["attrs"].get("id") == "observation-picker-site")
+    assert [option["attrs"]["value"] for option in selected["options"]
+            if "selected" in option["attrs"]] == [url]
+    assert evidence(main) == before
+
+
+def test_empty_registry_omits_observation_picker(prefill_client):
+    client, _ = prefill_client
+    parser = parse(client.get("/"))
+    assert not any(form.get("id") == "observation-picker-form" for form in parser.forms)
+    assert not any(item["attrs"].get("id") == "observation-picker-site" for item in parser.selects)
