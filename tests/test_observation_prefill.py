@@ -339,3 +339,58 @@ def test_empty_observation_tables_have_no_preparation_shortcuts(prefill_client):
     assert parse(client.get("/")).table_links == []
     main.store.upsert_site("Registry only", "https://registry-table.example", "")
     assert parse(client.get("/")).table_links == []
+
+
+@pytest.mark.parametrize("account", ['Église & "Mission" <ops>', ""])
+@pytest.mark.parametrize("observed", [False, True])
+def test_prepared_site_selects_its_client_report_without_changing_evidence(
+    prefill_client, monkeypatch, account, observed,
+):
+    client, main = prefill_client
+    url = "https://report-prefill.example"
+    main.store.upsert_site("First account", "https://first-report.example", "A different client")
+    if observed:
+        saved = client.post("/snapshot", data={
+            "name": "Prepared site", "url": url, "client": account,
+            "uptime_ok": "true", "ssl_days": 90, "wp_updates": 0,
+            "backup_age_hours": 12, "response_ms": 100, "security_header_count": 3,
+        }, follow_redirects=False)
+        assert saved.status_code == 303
+    else:
+        main.store.upsert_site("Prepared site", url, account)
+    before = evidence(main)
+
+    def unexpected_probe(*args, **kwargs):
+        pytest.fail("Preparing a client report must not contact the monitored site.")
+
+    monkeypatch.setattr(main, "fetch_basic_site_check", unexpected_probe)
+    response = client.get("/", params={"site": url, "client": "A different client"})
+    parser = parse(response)
+    selector = next(item for item in parser.selects
+                    if item["attrs"].get("id") == "client-report-account")
+    selected = [option for option in selector["options"] if "selected" in option["attrs"]]
+    assert len(selected) == 1
+    assert selected[0]["attrs"]["value"] == (account or "Unassigned")
+    assert selected[0]["text"] == (account or "Unassigned")
+    assert selector["options"][0]["attrs"]["value"] == "A different client"
+    form = next(form for form in parser.forms if form.get("id") == "client-report-form")
+    assert form["method"] == "get" and form["action"] == "/report"
+    assert "disabled" not in selector["attrs"]
+    report = client.get(form["action"], params={selector["attrs"]["name"]: selected[0]["attrs"]["value"]})
+    assert report.status_code == 200
+    assert "Prepared site" in report.text and "First account" not in report.text
+    assert "ops" not in parser.tags
+    assert evidence(main) == before
+
+
+def test_unprepared_dashboard_keeps_client_report_default_and_editable_accounts(prefill_client):
+    client, main = prefill_client
+    main.store.upsert_site("Second", "https://second-report.example", "Zeta account")
+    main.store.upsert_site("First", "https://first-report.example", "Alpha account")
+    selector = next(item for item in parse(client.get("/")).selects
+                    if item["attrs"].get("id") == "client-report-account")
+    assert [option["attrs"]["value"] for option in selector["options"]] == [
+        "Alpha account", "Zeta account",
+    ]
+    assert not any("selected" in option["attrs"] for option in selector["options"])
+    assert "disabled" not in selector["attrs"]

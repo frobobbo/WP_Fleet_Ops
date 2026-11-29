@@ -131,6 +131,12 @@ same-name sites. Like the picker, they do not copy old measurements, contact the
 monitored site, or save evidence; operators must verify measurements and submit
 explicitly. Empty tables do not show preparation shortcuts.
 
+Preparing a registered site also selects its account in the client-report form,
+including **Unassigned**, so the report export starts on the same account as the
+observation forms. Operators can still choose another account before opening or
+downloading a report. The unprepared dashboard keeps its existing first-account
+default; preparing a site neither opens a report nor changes saved evidence.
+
 Numeric observation controls advertise the same nonnegative ranges as server
 validation. Latency, certificate lifetime, update counts, and backup age use the
 shared signed 64-bit SQLite maximum; HTTP status keeps its 0–599 bounds and
