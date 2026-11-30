@@ -129,6 +129,12 @@ choice, preserves the selected site after preparation, and is omitted for an
 empty registry. Like the gap shortcuts, it only prepares editable identity fields;
 it does not copy measurements, run checks, or save evidence.
 
+The picker offers **Prepare care check** and **Prepare fleet snapshot** so
+operators can jump straight to the form they need without scrolling past the
+other one. Both use the same read-only GET preparation and fill identity in both
+forms; the default destination remains the care-check form. The selected site is
+still required, and measurements must be verified and explicitly submitted.
+
 Each fleet-table row offers **Prepare snapshot**, and each care-table row offers
 **Prepare care check**, opening the matching form with that site's registered
 identity. These underlined, same-origin links remain available for historical

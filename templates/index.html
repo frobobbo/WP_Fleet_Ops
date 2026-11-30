@@ -209,7 +209,7 @@
     {% endif %}
     {% if sites %}
     <section class="card" id="observation-picker" style="margin-bottom:22px">
-      <div class="card-head"><div><h3 id="observation-picker-heading">Prepare observation</h3><p id="observation-picker-help">Choose any registered site to fill in its identity in both forms. Measurements are not copied, and no checks run until you submit an observation.</p></div></div>
+      <div class="card-head"><div><h3 id="observation-picker-heading">Prepare observation</h3><p id="observation-picker-help">Choose any registered site, then open the care-check or fleet-snapshot form. Both forms receive the site's identity. Measurements are not copied, and no checks run until you submit an observation.</p></div></div>
       <form id="observation-picker-form" method="get" action="/#care-form" aria-labelledby="observation-picker-heading">
         <div class="field">
           <label for="observation-picker-site">Registered site</label>
@@ -220,7 +220,10 @@
             {% endfor %}
           </select>
         </div>
-        <button type="submit">Prepare forms for this site</button>
+        <div class="form-actions">
+          <button type="submit">Prepare care check</button>
+          <button class="secondary" type="submit" formaction="/#snapshot">Prepare fleet snapshot</button>
+        </div>
       </form>
     </section>
     {% endif %}

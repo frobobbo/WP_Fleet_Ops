@@ -28,6 +28,7 @@ class PrefillParser(HTMLParser):
         self.links = []
         self.table_links = []
         self.forms = []
+        self.buttons = []
         self.tags = []
         self.selects = []
         self.labels = []
@@ -35,6 +36,7 @@ class PrefillParser(HTMLParser):
         self._in_selection_url = False
         self._select = None
         self._option = None
+        self._button = None
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
@@ -47,6 +49,9 @@ class PrefillParser(HTMLParser):
             self.table_links.append(attrs)
         elif tag == "form":
             self.forms.append(attrs)
+        elif tag == "button":
+            self._button = {"attrs": attrs, "form": self.forms[-1], "text": ""}
+            self.buttons.append(self._button)
         elif tag == "select":
             self._select = {"attrs": attrs, "options": []}
             self.selects.append(self._select)
@@ -60,13 +65,17 @@ class PrefillParser(HTMLParser):
             self.selection_urls.append("")
 
     def handle_data(self, data):
+        if self._button is not None:
+            self._button["text"] += data
         if self._option is not None:
             self._option["text"] += data
         if self._in_selection_url:
             self.selection_urls[-1] += data
 
     def handle_endtag(self, tag):
-        if tag == "option":
+        if tag == "button":
+            self._button = None
+        elif tag == "option":
             self._option = None
         elif tag == "select":
             self._select = None
@@ -285,6 +294,59 @@ def test_empty_registry_omits_observation_picker(prefill_client):
     parser = parse(client.get("/"))
     assert not any(form.get("id") == "observation-picker-form" for form in parser.forms)
     assert not any(item["attrs"].get("id") == "observation-picker-site" for item in parser.selects)
+
+
+@pytest.mark.parametrize("observed", [False, True])
+@pytest.mark.parametrize("label, fragment", [
+    ("Prepare care check", "care-form"), ("Prepare fleet snapshot", "snapshot"),
+])
+def test_site_picker_offers_read_only_preparation_for_either_form(
+    prefill_client, monkeypatch, observed, label, fragment,
+):
+    client, main = prefill_client
+    url = 'https://picker-destination.example/path?a=1&b=%22review%22+plus'
+    name, account = '<ops> Église & "Care"', 'Mission & "Partners"'
+    if observed:
+        saved = client.post("/snapshot", data={
+            "name": name, "url": url, "client": account, "uptime_ok": "true",
+            "ssl_days": 4, "wp_updates": 8, "backup_age_hours": 96,
+            "response_ms": 3000, "security_header_count": 1,
+        }, follow_redirects=False)
+        assert saved.status_code == 303
+    else:
+        main.store.upsert_site(name, url, account)
+    before = evidence(main)
+
+    def unexpected_probe(*args, **kwargs):
+        pytest.fail("Preparing either form must not contact the monitored site.")
+
+    monkeypatch.setattr(main, "fetch_basic_site_check", unexpected_probe)
+    defaults = parse(client.get("/"))
+    buttons = [button for button in defaults.buttons
+               if button["form"].get("id") == "observation-picker-form"]
+    assert [button["text"] for button in buttons] == ["Prepare care check", "Prepare fleet snapshot"]
+    button = next(button for button in buttons if button["text"] == label)
+    attrs, form = button["attrs"], button["form"]
+    assert attrs.get("type") == "submit"
+    assert not {"name", "formnovalidate", "formtarget"}.intersection(attrs)
+    assert attrs.get("formmethod", form["method"]) == "get"
+    target = urlsplit(attrs.get("formaction", form["action"]))
+    assert not target.scheme and not target.netloc and not target.query
+    assert target.path == "/" and target.fragment == fragment
+    assert defaults.inputs["care-updates"]["value"] == "0"
+    assert defaults.inputs["snapshot-updates"]["value"] == "0"
+    response = client.get(target.geturl(), params={"site": url})
+    prepared = parse(response)
+    for prefix in ("care", "snapshot"):
+        for field, expected in (("name", name), ("url", url), ("client", account)):
+            assert prepared.inputs[f"{prefix}-{field}"]["value"] == expected
+    identity_ids = {f"{prefix}-{field}" for prefix in ("care", "snapshot")
+                    for field in ("name", "url", "client")}
+    for identifier, control in defaults.inputs.items():
+        if identifier not in identity_ids:
+            assert prepared.inputs[identifier] == control
+    assert "ops" not in prepared.tags and "script" not in prepared.tags
+    assert evidence(main) == before
 
 
 @pytest.mark.parametrize("historical_source", [None, "snapshot", "care"])
