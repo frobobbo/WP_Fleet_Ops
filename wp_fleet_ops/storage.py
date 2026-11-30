@@ -426,12 +426,13 @@ class FleetOpsStore:
         client: str | None = None,
     ) -> list[dict]:
         """Return bounded per-site trend history, optionally scoped by client."""
+        # Trend comparisons need at most two observations per site. Seek that
+        # pair through the history index instead of ranking all retained rows.
         sql = """
-        with ranked_snapshots as (
-            select s.name,s.url,s.client, sn.*,
-                   row_number() over (partition by sn.site_id order by sn.id desc) as site_snapshot_rank
-            from snapshots sn
-            join sites s on s.id=sn.site_id
+        select s.name,s.url,s.client, sn.* from sites s
+        join snapshots sn on sn.id in (
+            select id from snapshots where site_id=s.id order by id desc limit 2
+        )
         """
         params: list[object] = []
         if client == "Unassigned":
@@ -439,19 +440,14 @@ class FleetOpsStore:
         elif client is not None:
             sql += " where s.client=?"
             params.append(client)
-        sql += """
-        )
-        select * from ranked_snapshots
-        where site_snapshot_rank <= 2
-        order by id desc
-        limit ?
-        """
+        # Scope and per-site pairing precede the global limit so one account's
+        # newer activity cannot displace another account's requested comparison.
+        sql += " order by sn.id desc limit ?"
         params.append(limit)
         with closing(self._connect()) as con, con:
             rows = []
             for r in con.execute(sql, params):
                 d = dict(r)
-                d.pop("site_snapshot_rank", None)
                 d["alerts"] = json.loads(d.pop("alerts_json"))
                 rows.append(d)
             return rows
