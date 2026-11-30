@@ -208,10 +208,13 @@ class FleetOpsStore:
         return int(cur.lastrowid)
 
     def latest_care_checks(self) -> list[dict]:
+        # Start from the registry and seek one indexed row per site instead of
+        # grouping the entire history on every dashboard/report request.
         sql = """
-        select s.name, s.url, s.client, c.* from care_checks c
-        join sites s on s.id=c.site_id
-        where c.id in (select max(id) from care_checks group by site_id)
+        select s.name, s.url, s.client, c.* from sites s
+        join care_checks c on c.id = (
+            select id from care_checks where site_id=s.id order by id desc limit 1
+        )
         order by s.name, s.url
         """
         with closing(self._connect()) as con, con:
@@ -348,10 +351,13 @@ class FleetOpsStore:
             }
 
     def latest_dashboard(self) -> list[dict]:
+        # Reuse the per-site history index; work should grow with the registry,
+        # not every snapshot retained since the application was installed.
         sql = """
-        select s.name,s.url,s.client, sn.* from snapshots sn
-        join sites s on s.id=sn.site_id
-        where sn.id in (select max(id) from snapshots group by site_id)
+        select s.name,s.url,s.client, sn.* from sites s
+        join snapshots sn on sn.id = (
+            select id from snapshots where site_id=s.id order by id desc limit 1
+        )
         order by sn.score asc, s.name, s.url
         """
         with closing(self._connect()) as con, con:
