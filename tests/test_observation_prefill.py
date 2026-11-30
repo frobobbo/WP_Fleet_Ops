@@ -31,6 +31,8 @@ class PrefillParser(HTMLParser):
         self.tags = []
         self.selects = []
         self.labels = []
+        self.selection_urls = []
+        self._in_selection_url = False
         self._select = None
         self._option = None
 
@@ -53,16 +55,23 @@ class PrefillParser(HTMLParser):
             self._select["options"].append(self._option)
         elif tag == "label":
             self.labels.append(attrs)
+        elif tag == "p" and attrs.get("id") == "observation-selection-url":
+            self._in_selection_url = True
+            self.selection_urls.append("")
 
     def handle_data(self, data):
         if self._option is not None:
             self._option["text"] += data
+        if self._in_selection_url:
+            self.selection_urls[-1] += data
 
     def handle_endtag(self, tag):
         if tag == "option":
             self._option = None
         elif tag == "select":
             self._select = None
+        elif tag == "p":
+            self._in_selection_url = False
 
 
 def parse(response):
@@ -179,7 +188,7 @@ def test_monitoring_gap_shortcut_prepares_the_needed_observation(prefill_client,
     assert target.path == "/"
     assert parse_qs(target.query, strict_parsing=True) == {"site": [url]}
     assert target.fragment == ("snapshot" if gap == "snapshot" else "care-form")
-    assert link.get("aria-label") == "Prepare observation for Gap Site"
+    assert link.get("aria-label") == f"Prepare observation for Gap Site ({url})"
     prepared = parse(client.get(link["href"]))
     assert prepared.inputs["care-name"]["value"] == "Gap Site"
     assert prepared.inputs["snapshot-client"]["value"] == "Gap Account"
@@ -191,6 +200,7 @@ def test_default_dashboard_keeps_empty_identity_fields_and_no_preparation_notice
     response = client.get("/")
     parser = parse(response)
     assert parser.links == []
+    assert parser.selection_urls == []
     assert "Forms prepared for" not in response.text
     for prefix in ("care", "snapshot"):
         for field in ("name", "url", "client"):
@@ -394,3 +404,61 @@ def test_unprepared_dashboard_keeps_client_report_default_and_editable_accounts(
     ]
     assert not any("selected" in option["attrs"] for option in selector["options"])
     assert "disabled" not in selector["attrs"]
+
+
+@pytest.mark.parametrize("account", ['Église & "Mission" <ops>', ""])
+@pytest.mark.parametrize("historical", [False, True])
+def test_same_name_gap_shortcuts_and_confirmation_identify_the_exact_site(
+    prefill_client, monkeypatch, account, historical,
+):
+    from markupsafe import escape
+
+    client, main = prefill_client
+    name = '<img src=x onerror=alert(1)> Église & "Care"'
+    urls = [
+        'https://same-name.example/path?a=1&b=%22review%22+plus',
+        'https://same-name.example/other?a=%3Cscript%3E&b=2',
+    ]
+    for url in urls:
+        if historical:
+            saved = client.post("/snapshot", data={
+                "name": name, "url": url, "client": account,
+                "uptime_ok": "true", "ssl_days": 90, "wp_updates": 0,
+                "backup_age_hours": 12, "response_ms": 100, "security_header_count": 3,
+            }, follow_redirects=False)
+            assert saved.status_code == 303
+        else:
+            main.store.upsert_site(name, url, account)
+    if historical:
+        with closing(main.store._connect()) as connection, connection:
+            connection.execute("update snapshots set captured_at = '2000-01-01 00:00:00'")
+            connection.execute("update care_checks set checked_at = '2000-01-01 00:00:00'")
+    before = evidence(main)
+
+    def unexpected_probe(*args, **kwargs):
+        pytest.fail("Disambiguating a prepared site must not run network checks.")
+
+    monkeypatch.setattr(main, "fetch_basic_site_check", unexpected_probe)
+    defaults = parse(client.get("/"))
+    assert defaults.selection_urls == []
+    assert len(defaults.links) == 2
+    assert len({link.get("aria-label") for link in defaults.links}) == 2
+    for link in defaults.links:
+        target = urlsplit(link["href"])
+        assert not target.scheme and not target.netloc and target.path == "/"
+        query = parse_qs(target.query, strict_parsing=True)
+        assert set(query) == {"site"} and len(query["site"]) == 1
+        url = query["site"][0]
+        assert url in urls
+        assert link["aria-label"] == f"Prepare observation for {name} ({url})"
+        response = client.get(link["href"])
+        prepared = parse(response)
+        assert prepared.selection_urls == [url]
+        assert f'id="observation-selection-url" style="overflow-wrap:anywhere">{escape(url)}</p>' in response.text
+        assert name not in response.text
+        assert not {"img", "ops", "script"}.intersection(prepared.tags)
+        for prefix in ("care", "snapshot"):
+            assert prepared.inputs[f"{prefix}-url"]["value"] == url
+            assert prepared.inputs[f"{prefix}-name"]["value"] == name
+            assert prepared.inputs[f"{prefix}-client"]["value"] == account
+    assert evidence(main) == before

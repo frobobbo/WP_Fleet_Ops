@@ -115,6 +115,12 @@ can use `/?site=<registered URL>`; the URL is normalized, unknown sites return
 `404`, and invalid URLs return `422`. This is form preparation, not dashboard
 filtering or an authentication/tenant-authorization boundary.
 
+Monitoring-gap preparation links include the site URL in their accessible names,
+so same-name sites remain distinguishable in screen-reader link navigation.
+The preparation confirmation also displays the exact registered URL as escaped,
+wrapping text, not an external link. This distinguishes endpoints even when both
+site name and account match, without running probes or changing saved evidence.
+
 The **Prepare observation** selector also lists every registered site, including
 sites with current evidence, so routine refreshes do not require retyping names,
 URLs, or accounts. Each option includes the site name, account (or **Unassigned**),
