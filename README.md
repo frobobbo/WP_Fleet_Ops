@@ -364,6 +364,12 @@ return offset navigation plus `page_number` and `page_count`. Pages are one-base
 results exist; both page fields are `0` for an empty result set. Requested offsets beyond
 the result set are clamped to the final page.
 
+Both snapshot-history endpoints classify each recorded snapshot using its saved
+score and alerts: critical alerts make it red, warnings make it at least yellow,
+and a warning cannot downgrade a red score. Informational alerts retain the
+score-based status. This describes the historical observation, not current paired
+site health; timestamps, scores, alerts, pagination, and saved data are unchanged.
+
 ## Container
 
 ```bash
