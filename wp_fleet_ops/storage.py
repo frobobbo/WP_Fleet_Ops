@@ -158,13 +158,15 @@ class FleetOpsStore:
             # the endpoint can return 503 instead of leaving a timed-out probe's
             # worker thread blocked long after kubelet has abandoned the request.
             con.execute("pragma busy_timeout = 1000")
-            counts = {
-                "sites": int(con.execute("select count(*) from sites").fetchone()[0]),
-                "care_checks": int(con.execute("select count(*) from care_checks").fetchone()[0]),
-                "fleet_snapshots": int(con.execute("select count(*) from snapshots").fetchone()[0]),
-            }
+            # Acquire readiness's write transaction before reading any counter,
+            # so a concurrent capture cannot split the counts across snapshots.
             con.execute("begin immediate")
             try:
+                counts = {
+                    "sites": int(con.execute("select count(*) from sites").fetchone()[0]),
+                    "care_checks": int(con.execute("select count(*) from care_checks").fetchone()[0]),
+                    "fleet_snapshots": int(con.execute("select count(*) from snapshots").fetchone()[0]),
+                }
                 con.execute("update sites set name=name where 0")
             finally:
                 con.rollback()
