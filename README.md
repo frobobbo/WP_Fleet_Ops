@@ -370,6 +370,13 @@ and a warning cannot downgrade a red score. Informational alerts retain the
 score-based status. This describes the historical observation, not current paired
 site health; timestamps, scores, alerts, pagination, and saved data are unchanged.
 
+Care-check history likewise reconciles each saved label and score: scores below
+85 warn and below 65 are critical, while an existing warning or critical label
+is never downgraded by a higher score. The original label remains available as
+`recorded_status`; scores, timestamps, summaries, actions, account filters,
+pagination, and saved evidence are unchanged. This classification applies to
+recent and stale history alike, not to current paired site health.
+
 ## Container
 
 ```bash

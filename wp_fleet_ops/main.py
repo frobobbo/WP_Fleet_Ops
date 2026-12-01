@@ -5539,7 +5539,10 @@ def api_care_check_history(
             "name": row["name"],
             "url": row["url"],
             "client": row.get("client") or "Unassigned",
-            "status": row["status"],
+            # A corrected score must not be hidden by an older saved label.
+            # Preserve that label separately for historical evidence consumers.
+            "status": _paired_site_status(row["status"], _dashboard_status(row["score"])),
+            "recorded_status": row["status"],
             "score": row["score"],
             "checked_at": row["checked_at"],
             "http_status": row["http_status"],
