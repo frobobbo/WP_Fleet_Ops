@@ -357,6 +357,12 @@ report body, never in response headers. They preserve the inline report's accoun
 validation, paired-evidence freshness checks, and monitoring gaps. Omitting
 `download` (or setting it to `false`) keeps the existing inline plain-text view.
 
+Header-only monitors can use `HEAD /report`, including the same `client` and
+`download` parameters. HEAD still renders and validates the scoped report and
+returns GET's status and response headers (including download metadata), but no
+response body. Invalid or unknown accounts keep their `422` or `404` response;
+HEAD neither saves observations nor bypasses report evidence checks.
+
 ### History API pagination
 
 `/api/snapshot-history`, `/api/care-check-history`, and `/api/site-snapshot-history`

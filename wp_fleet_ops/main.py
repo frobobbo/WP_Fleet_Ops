@@ -7444,6 +7444,9 @@ def api_report(client: str | None = None):
     }
 
 
+# Header-only monitors must exercise the same report rendering and account
+# validation as GET; the HTTP server suppresses only the HEAD response body.
+@app.head("/report", response_class=PlainTextResponse, include_in_schema=False)
 @app.get("/report", response_class=PlainTextResponse)
 def report(client: str | None = None, download: bool = False):
     """View a report inline or download the same scoped evidence as Markdown."""
