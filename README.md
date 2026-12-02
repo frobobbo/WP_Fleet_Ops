@@ -159,6 +159,14 @@ observation forms. Operators can still choose another account before opening or
 downloading a report. The unprepared dashboard keeps its existing first-account
 default; preparing a site neither opens a report nor changes saved evidence.
 
+The same selector offers **Open client JSON report**, opening `/api/report` for
+the chosen account with structured counts, paired-evidence status, monitoring
+gaps, and report text. It preserves special characters and **Unassigned**, uses
+an explicit same-origin GET without scripts, and does not run checks or save
+observations. Markdown opening and downloading remain available. Incomplete
+monitoring remains a gap, not current health; account scoping is not an
+authentication or tenant-authorization boundary.
+
 Numeric observation controls advertise the same nonnegative ranges as server
 validation. Latency, certificate lifetime, update counts, and backup age use the
 shared signed 64-bit SQLite maximum; HTTP status keeps its 0–599 bounds and
