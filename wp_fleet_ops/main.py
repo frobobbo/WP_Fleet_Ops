@@ -6956,6 +6956,9 @@ def api_account_agenda(limit: int = 10):
     }
 
 
+# Root-URL monitors must exercise the real dashboard, including template
+# rendering and site validation; suppress only the HEAD response body.
+@app.head("/", response_class=HTMLResponse, include_in_schema=False)
 @app.get("/", response_class=HTMLResponse)
 def index(request: Request, site: str | None = None):
     selected_url = normalize_site_url(site) if site is not None else None
