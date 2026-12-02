@@ -145,6 +145,14 @@ same-name sites. Like the picker, they do not copy old measurements, contact the
 monitored site, or save evidence; operators must verify measurements and submit
 explicitly. Empty tables do not show preparation shortcuts.
 
+Each observed row also offers **Snapshot history (JSON)** or **Care history
+(JSON)**, opening the matching site's saved evidence through the existing
+paginated history API. These underlined, same-origin links include the exact
+site URL as one encoded query parameter, and their accessible names distinguish
+same-name sites. They remain available for historical observations without
+claiming current health, running probes, or changing saved evidence. Empty
+tables and registry-only sites do not show observation-history shortcuts.
+
 Preparing a registered site also selects its account in the client-report form,
 including **Unassigned**, so the report export starts on the same account as the
 observation forms. Operators can still choose another account before opening or
