@@ -167,6 +167,15 @@ observations. Markdown opening and downloading remain available. Incomplete
 monitoring remains a gap, not current health; account scoping is not an
 authentication or tenant-authorization boundary.
 
+Use **Download client JSON report** to save the selected account's structured
+report as `wp-fleetops-client-report.json`, or **Download combined JSON report**
+to save the full fleet as `wp-fleetops-report.json`. Integrations can use
+`/api/report?download=true` with an optional `client` filter. The JSON payload,
+account validation, and paired-evidence gates are the same as the inline API;
+downloads do not run site checks or change saved evidence. Fixed filenames keep
+account labels out of response headers. Errors are not attachments, and omitting
+`download` or setting it to `false` retains the existing inline response.
+
 Numeric observation controls advertise the same nonnegative ranges as server
 validation. Latency, certificate lifetime, update counts, and backup age use the
 shared signed 64-bit SQLite maximum; HTTP status keeps its 0–599 bounds and

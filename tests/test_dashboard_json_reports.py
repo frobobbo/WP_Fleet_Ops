@@ -100,7 +100,9 @@ def test_json_report_button_preserves_selected_account_and_paired_evidence(
     assert form.select["name"] == "client" and "required" in form.select
     label = account or "Unassigned"
     assert [option["value"] for option in form.options if "selected" in option] == [label]
-    buttons = [button for button in form.buttons if button["attrs"].get("formaction") == "/api/report"]
+    buttons = [button for button in form.buttons
+               if button["attrs"].get("formaction") == "/api/report"
+               and button["attrs"].get("name") != "download"]
     assert len(buttons) == 1, "The account selector needs one explicit JSON report action."
     button = buttons[0]
     assert button["text"] == "Open client JSON report"

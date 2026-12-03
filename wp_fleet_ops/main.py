@@ -7419,8 +7419,8 @@ def _build_text_report(
 
 
 @app.get("/api/report")
-def api_report(client: str | None = None):
-    """Return a fleet or client care/fleet report with integration metadata."""
+def api_report(client: str | None = None, download: bool = False):
+    """View or download a scoped structured report with integration metadata."""
     # Use one instant for freshness decisions, Markdown, and JSON metadata even
     # if inventory reads or rendering cross an observation's expiry boundary.
     now = datetime.now(timezone.utc)
@@ -7432,7 +7432,7 @@ def api_report(client: str | None = None):
         tracked_site_count,
         monitoring_gap_count,
     ) = _build_text_report(client, now=now)
-    return {
+    payload = {
         "generated_at": now.isoformat(),
         "client": _normalize_client_filter(client),
         "status": report_status,
@@ -7445,6 +7445,15 @@ def api_report(client: str | None = None):
         "line_count": len(report_text.splitlines()),
         "report": report_text,
     }
+    if download:
+        # Keep untrusted account labels in the JSON body, not in headers or
+        # filenames. Validation and evidence gates run before attachment setup.
+        filename = "wp-fleetops-client-report.json" if client is not None else "wp-fleetops-report.json"
+        return JSONResponse(
+            payload,
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+    return payload
 
 
 # Header-only monitors must exercise the same report rendering and account
