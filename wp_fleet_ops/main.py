@@ -97,14 +97,19 @@ async def invalid_input_error(_request: Request, exc: ValueError):
     return JSONResponse(status_code=422, content={"detail": str(exc)})
 
 
-@app.exception_handler(sqlite3.OperationalError)
-async def database_operational_error(_request: Request, exc: sqlite3.OperationalError):
-    """Expose exhausted lock waits as retryable, not generic server failures."""
+def _database_is_busy(exc: sqlite3.Error) -> bool:
+    """Recognize retryable contention without guessing from database error text."""
     code = getattr(exc, "sqlite_errorcode", None)
     # Extended result codes (for example SQLITE_BUSY_SNAPSHOT) retain the
     # primary code in the low byte. Do not infer retryability from error text:
     # read-only volumes, broken SQL, and other faults still need investigation.
-    if isinstance(code, int) and (code & 0xFF) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+    return isinstance(code, int) and (code & 0xFF) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
+
+@app.exception_handler(sqlite3.OperationalError)
+async def database_operational_error(_request: Request, exc: sqlite3.OperationalError):
+    """Expose exhausted lock waits as retryable, not generic server failures."""
+    if _database_is_busy(exc):
         return JSONResponse(
             status_code=503,
             headers={"Retry-After": "1"},
@@ -127,9 +132,10 @@ def ready():
     """Confirm the app can reach its SQLite store before receiving traffic."""
     try:
         counts = store.health_counts()
-    except sqlite3.Error:
+    except sqlite3.Error as exc:
         return JSONResponse(
             status_code=503,
+            headers={"Retry-After": "1"} if _database_is_busy(exc) else None,
             content={
                 "status": "not_ready",
                 "app": "wp-fleet-ops",

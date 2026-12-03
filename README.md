@@ -68,6 +68,13 @@ Environment variables:
 - `WP_FLEET_OPS_REVISION`: deployed Git revision reported by `/health` and `/ready`; defaults to `unknown`.
 - `PORT`: used by the console script runner.
 
+Readiness failures at `GET /ready` and `HEAD /ready` include `Retry-After: 1`
+when SQLite identifies transient busy or locked contention, including extended
+result codes. Other database failures still return the generic `503` unavailable
+response without implying a short retry will fix corruption or a read-only volume.
+Successful readiness and liveness responses do not include retry guidance, and
+the probes do not expose database error details or save observations.
+
 ### Dashboard observation forms
 
 Every care-check and fleet-snapshot field has a unique ID and a matching visible

@@ -210,7 +210,11 @@ def test_snapshot_lock_contention_is_retryable_and_recovers_atomically(tmp_path,
             readiness = client.get("/ready")
             assert readiness.status_code == 503
             assert readiness.json()["database"] == "unavailable"
-            assert "Retry-After" not in readiness.headers
+            assert readiness.headers["Retry-After"] == "1"
+            header_only = client.head("/ready")
+            assert header_only.status_code == 503
+            assert header_only.headers["Retry-After"] == "1"
+            assert header_only.content == b""
             for table in ("sites", "care_checks", "snapshots"):
                 assert writer.execute(f"select count(*) from {table}").fetchone()[0] == 0
         finally:
