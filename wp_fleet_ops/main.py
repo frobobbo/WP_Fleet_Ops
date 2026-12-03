@@ -7443,6 +7443,7 @@ def api_report(client: str | None = None, download: bool = False):
     ) = _build_text_report(client, now=now)
     payload = {
         "generated_at": now.isoformat(),
+        "revision": APP_REVISION,
         "client": _normalize_client_filter(client),
         "status": report_status,
         "snapshot_freshness_threshold_hours": SNAPSHOT_FRESHNESS_HOURS,

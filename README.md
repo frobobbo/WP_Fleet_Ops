@@ -183,6 +183,14 @@ downloads do not run site checks or change saved evidence. Fixed filenames keep
 account labels out of response headers. Errors are not attachments, and omitting
 `download` or setting it to `false` retains the existing inline response.
 
+Structured reports also include `revision`, matching the deployed source label
+reported by `/health` and `/ready`. This stays in both inline and downloaded JSON
+for full-fleet and client-scoped exports, so saved reports can be correlated with
+a release. It uses `WP_FLEET_OPS_REVISION` (or `unknown` when unset or blank), not
+a new database observation or an independently verified source attestation.
+Markdown report text, account validation, and evidence-freshness decisions are
+unchanged.
+
 Numeric observation controls advertise the same nonnegative ranges as server
 validation. Latency, certificate lifetime, update counts, and backup age use the
 shared signed 64-bit SQLite maximum; HTTP status keeps its 0–599 bounds and
