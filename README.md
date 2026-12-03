@@ -389,6 +389,14 @@ returns GET's status and response headers (including download metadata), but no
 response body. Invalid or unknown accounts keep their `422` or `404` response;
 HEAD neither saves observations nor bypasses report evidence checks.
 
+Structured reports likewise support `HEAD /api/report`, including `client` and
+`download` parameters, for header-only integration monitoring. The same renderer,
+account validation, paired-evidence checks, and JSON download headers run as for
+GET, without returning a body or changing saved observations. Invalid filters
+and download values retain their `422` responses, unknown accounts retain `404`,
+and errors are never attachments. This does not enable write methods or add a
+separate operation to the OpenAPI schema.
+
 ### History API pagination
 
 `/api/snapshot-history`, `/api/care-check-history`, and `/api/site-snapshot-history`

@@ -7418,6 +7418,9 @@ def _build_text_report(
     )
 
 
+# Keep JSON report monitors on the same rendering and validation path as GET;
+# the HTTP server suppresses the HEAD body, including for download responses.
+@app.head("/api/report", include_in_schema=False)
 @app.get("/api/report")
 def api_report(client: str | None = None, download: bool = False):
     """View or download a scoped structured report with integration metadata."""
