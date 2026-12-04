@@ -191,6 +191,20 @@ a new database observation or an independently verified source attestation.
 Markdown report text, account validation, and evidence-freshness decisions are
 unchanged.
 
+Structured reports include a `monitoring_gaps` array so integrations do not have
+to parse Markdown to identify excluded sites. Each row includes `name`, `url`,
+`client` (including **Unassigned**), independent `snapshot_freshness` and
+`care_check_freshness` labels, and `latest_snapshot_at` / `latest_care_check_at`.
+These are recorded diagnostic timestamps, not trusted current observations:
+missing sources use `null`, while stale, invalid, or future-dated values remain
+visible alongside their freshness labels. Imported non-text timestamp values
+are represented as diagnostic text, not decoded or accepted as valid times.
+Rows use the same account scope,
+evaluation time, and deterministic account/name/URL order as the Markdown gaps;
+`monitoring_gap_count` equals the array length. Empty fleets and fully current
+inventories return `[]` without changing their existing health decisions.
+Inline and downloaded JSON include the same details; exports remain read-only.
+
 Numeric observation controls advertise the same nonnegative ranges as server
 validation. Latency, certificate lifetime, update counts, and backup age use the
 shared signed 64-bit SQLite maximum; HTTP status keeps its 0–599 bounds and

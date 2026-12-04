@@ -7269,7 +7269,7 @@ def _build_text_report(
     client: str | None = None,
     *,
     now: datetime | None = None,
-) -> tuple[str, str, int, int, int, int]:
+) -> tuple[str, str, int, int, int, list[dict]]:
     """Build a fleet or client report from current paired monitoring evidence."""
     normalized_client = _normalize_client_filter(client)
     now = now or datetime.now(timezone.utc)
@@ -7422,6 +7422,9 @@ def _build_text_report(
                 # Keep offsets and malformed values visible, but prevent imported
                 # whitespace or Markdown from becoming new report structure.
                 value = gap[key]
+                # SQLite imports may contain non-text values (even BLOBs).
+                # Export diagnostic text consistently in inline/download JSON.
+                gap[key] = str(value) if value is not None else None
                 display = " ".join(str(value).split()) if value is not None else ""
                 gap_lines.append(f"  - {label}: {markdown_literal(display or 'Unavailable')}")
         report_text += "\n---\n\n" + "\n".join(gap_lines) + "\n"
@@ -7432,7 +7435,7 @@ def _build_text_report(
         len(care_checks),
         len(fleet_sites),
         len(tracked_sites),
-        len(evidence_gaps),
+        evidence_gaps,
     )
 
 
@@ -7451,7 +7454,7 @@ def api_report(client: str | None = None, download: bool = False):
         care_check_count,
         site_count,
         tracked_site_count,
-        monitoring_gap_count,
+        monitoring_gaps,
     ) = _build_text_report(client, now=now)
     payload = {
         "generated_at": now.isoformat(),
@@ -7463,7 +7466,8 @@ def api_report(client: str | None = None, download: bool = False):
         "site_count": site_count,
         "care_check_count": care_check_count,
         "current_evidence_count": site_count,
-        "monitoring_gap_count": monitoring_gap_count,
+        "monitoring_gap_count": len(monitoring_gaps),
+        "monitoring_gaps": monitoring_gaps,
         "line_count": len(report_text.splitlines()),
         "report": report_text,
     }
