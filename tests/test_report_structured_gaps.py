@@ -83,6 +83,7 @@ def test_structured_gaps_match_freshness_recorded_times_and_markdown(
     expected = [] if current else [{
         "name": "Gap Site", "url": "https://structured-gap.example", "client": "Selected",
         "snapshot_freshness": snapshot_state, "care_check_freshness": care_state,
+        "recommended_action": main._monitoring_coverage_action(snapshot_state, care_state),
         "latest_snapshot_at": str(snapshot_at) if snapshot_at is not None else None,
         "latest_care_check_at": str(care_at) if care_at is not None else None,
     }]
@@ -104,6 +105,53 @@ def test_structured_gaps_match_freshness_recorded_times_and_markdown(
         assert head.status_code == 200
         assert head.content == b""
         assert dict(head.headers) == dict(download.headers)
+    assert saved_evidence(main) == before
+
+
+@pytest.mark.parametrize("snapshot_at,care_at,expected_action", [
+    (STALE, CURRENT, "Capture a fresh fleet snapshot before relying on site health."),
+    (CURRENT, STALE, "Capture a fresh care check before relying on site health."),
+    (None, CURRENT, "Capture an initial fleet snapshot before relying on site health."),
+    (CURRENT, None, "Capture an initial care check before relying on site health."),
+    (None, None, "Capture an initial combined care check and fleet snapshot."),
+    (STALE, STALE, "Capture a fresh fleet snapshot and a fresh care check before relying on site health."),
+    (None, STALE, "Capture an initial fleet snapshot and a fresh care check before relying on site health."),
+    (STALE, None, "Capture a fresh fleet snapshot and an initial care check before relying on site health."),
+    ("invalid", CURRENT, "Capture a fresh fleet snapshot before relying on site health."),
+    (CURRENT, FUTURE, "Capture a fresh care check before relying on site health."),
+])
+def test_report_gap_repair_guidance_requests_only_noncurrent_sources(
+    report_client, snapshot_at, care_at, expected_action,
+):
+    client, main = report_client
+    save_site(client)
+    with closing(main.store._connect()) as connection, connection:
+        for table, column, value in (("snapshots", "captured_at", snapshot_at),
+                                     ("care_checks", "checked_at", care_at)):
+            if value is None:
+                connection.execute(f"delete from {table}")
+            else:
+                connection.execute(f"update {table} set {column}=?", (value,))
+    before = saved_evidence(main)
+    for scope in ({}, {"client": "Selected"}):
+        coverage = client.get("/api/monitoring-coverage", params=scope).json()
+        for download in (False, True):
+            params = {**scope, "download": str(download).lower()}
+            response = client.get("/api/report", params=params)
+            assert response.status_code == 200
+            payload = response.json()
+            assert payload["status"] == "yellow"
+            assert payload["current_evidence_count"] == 0
+            assert payload["monitoring_gap_count"] == len(payload["monitoring_gaps"]) == 1
+            gap = payload["monitoring_gaps"][0]
+            assert gap["recommended_action"] == expected_action
+            assert gap["recommended_action"] == coverage["sites"][0]["recommended_action"]
+            assert expected_action in payload["report"]
+            assert "until both monitoring sources are refreshed" not in payload["report"]
+            assert "Capture a fresh combined check before publishing site health." not in payload["report"]
+            markdown = client.get("/report", params=params)
+            assert markdown.status_code == 200
+            assert markdown.text == payload["report"]
     assert saved_evidence(main) == before
 
 

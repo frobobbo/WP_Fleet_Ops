@@ -205,6 +205,13 @@ evaluation time, and deterministic account/name/URL order as the Markdown gaps;
 inventories return `[]` without changing their existing health decisions.
 Inline and downloaded JSON include the same details; exports remain read-only.
 
+Each structured gap also includes `recommended_action`, using the same minimal
+capture guidance as `/api/monitoring-coverage`. Markdown gaps include that action
+too: if one source is still current, only the missing or noncurrent source needs
+recapturing; if both need evidence, the guidance requests both and distinguishes
+initial captures from refreshes. Both sources must still be current before site
+health is published. Report generation does not run checks or save observations.
+
 Numeric observation controls advertise the same nonnegative ranges as server
 validation. Latency, certificate lifetime, update counts, and backup age use the
 shared signed 64-bit SQLite maximum; HTTP status keeps its 0–599 bounds and

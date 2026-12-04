@@ -7324,6 +7324,9 @@ def _build_text_report(
                 "care_check_freshness": care_check_freshness,
                 "latest_snapshot_at": snapshot.get("captured_at") if snapshot else None,
                 "latest_care_check_at": care_check.get("checked_at") if care_check else None,
+                "recommended_action": _monitoring_coverage_action(
+                    snapshot_freshness, care_check_freshness,
+                ),
             }
         )
 
@@ -7403,7 +7406,7 @@ def _build_text_report(
             "",
             f"Monitoring gaps: {len(evidence_gaps)}",
             "",
-            "The following sites are excluded from current health claims until both monitoring sources are refreshed:",
+            "The following sites are excluded from current health claims until both monitoring sources are current:",
             "",
         ]
         for gap in evidence_gaps:
@@ -7412,7 +7415,7 @@ def _build_text_report(
                 f"fleet snapshot {gap['snapshot_freshness']}; "
                 f"care check {gap['care_check_freshness']}. "
                 f"Site URL: {markdown_literal(gap['url'])}. "
-                "Capture a fresh combined check before publishing site health."
+                f"{gap['recommended_action']}"
             )
             for key, label in (
                 ("latest_snapshot_at", "Recorded fleet snapshot"),
