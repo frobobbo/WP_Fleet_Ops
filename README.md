@@ -205,6 +205,15 @@ evaluation time, and deterministic account/name/URL order as the Markdown gaps;
 inventories return `[]` without changing their existing health decisions.
 Inline and downloaded JSON include the same details; exports remain read-only.
 
+Structured gaps also include `snapshot_age_hours` and `care_check_age_hours`,
+using the same UTC evaluation time and one-decimal-hour rounding as
+`/api/monitoring-coverage`. Missing or invalid source times use `null`;
+future-dated sources retain negative diagnostic ages and the `clock_skew` label.
+Ages describe both sources, including a current source whose partner is
+incomplete. Rounded ages do not determine freshness: a source just beyond the
+168-hour boundary remains stale even if its displayed age rounds to `168.0`.
+These fields do not change Markdown text, run checks, or save observations.
+
 Each structured gap also includes `recommended_action`, using the same minimal
 capture guidance as `/api/monitoring-coverage`. Markdown gaps include that action
 too: if one source is still current, only the missing or noncurrent source needs

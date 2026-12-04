@@ -7294,23 +7294,23 @@ def _build_text_report(
     for site in tracked_sites:
         snapshot = snapshots_by_url.get(site["url"])
         care_check = care_checks_by_url.get(site["url"])
-        snapshot_freshness = (
+        snapshot_freshness, snapshot_age_hours = (
             _snapshot_freshness(
                 snapshot.get("captured_at"),
                 now,
                 SNAPSHOT_FRESHNESS_HOURS,
-            )[0]
+            )
             if snapshot
-            else "missing"
+            else ("missing", None)
         )
-        care_check_freshness = (
+        care_check_freshness, care_check_age_hours = (
             _snapshot_freshness(
                 care_check.get("checked_at"),
                 now,
                 SNAPSHOT_FRESHNESS_HOURS,
-            )[0]
+            )
             if care_check
-            else "missing"
+            else ("missing", None)
         )
         if snapshot_freshness == "current" and care_check_freshness == "current":
             current_urls.add(site["url"])
@@ -7321,7 +7321,9 @@ def _build_text_report(
                 "url": site["url"],
                 "client": site.get("client") or "Unassigned",
                 "snapshot_freshness": snapshot_freshness,
+                "snapshot_age_hours": snapshot_age_hours,
                 "care_check_freshness": care_check_freshness,
+                "care_check_age_hours": care_check_age_hours,
                 "latest_snapshot_at": snapshot.get("captured_at") if snapshot else None,
                 "latest_care_check_at": care_check.get("checked_at") if care_check else None,
                 "recommended_action": _monitoring_coverage_action(

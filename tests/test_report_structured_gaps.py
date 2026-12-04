@@ -80,9 +80,19 @@ def test_structured_gaps_match_freshness_recorded_times_and_markdown(
                 connection.execute(f"update {table} set {column}=?", (value,))
     before = saved_evidence(main)
     current = snapshot_state == care_state == "current"
+    evaluated_at = datetime.fromisoformat(CURRENT).replace(tzinfo=timezone.utc)
+    age_by_state = {
+        "current": 0.0,
+        "stale": round((evaluated_at - datetime.fromisoformat(STALE).replace(tzinfo=timezone.utc)).total_seconds() / 3600, 1),
+        "clock_skew": round((evaluated_at - datetime.fromisoformat(FUTURE)).total_seconds() / 3600, 1),
+        "missing": None,
+        "invalid": None,
+    }
     expected = [] if current else [{
         "name": "Gap Site", "url": "https://structured-gap.example", "client": "Selected",
         "snapshot_freshness": snapshot_state, "care_check_freshness": care_state,
+        "snapshot_age_hours": age_by_state[snapshot_state],
+        "care_check_age_hours": age_by_state[care_state],
         "recommended_action": main._monitoring_coverage_action(snapshot_state, care_state),
         "latest_snapshot_at": str(snapshot_at) if snapshot_at is not None else None,
         "latest_care_check_at": str(care_at) if care_at is not None else None,
