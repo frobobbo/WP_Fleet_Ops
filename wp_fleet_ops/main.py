@@ -7322,6 +7322,8 @@ def _build_text_report(
                 "client": site.get("client") or "Unassigned",
                 "snapshot_freshness": snapshot_freshness,
                 "care_check_freshness": care_check_freshness,
+                "latest_snapshot_at": snapshot.get("captured_at") if snapshot else None,
+                "latest_care_check_at": care_check.get("checked_at") if care_check else None,
             }
         )
 
@@ -7412,6 +7414,16 @@ def _build_text_report(
                 f"Site URL: {markdown_literal(gap['url'])}. "
                 "Capture a fresh combined check before publishing site health."
             )
+            for key, label in (
+                ("latest_snapshot_at", "Recorded fleet snapshot"),
+                ("latest_care_check_at", "Recorded care check"),
+            ):
+                # These are diagnostic observations, not validated current times.
+                # Keep offsets and malformed values visible, but prevent imported
+                # whitespace or Markdown from becoming new report structure.
+                value = gap[key]
+                display = " ".join(str(value).split()) if value is not None else ""
+                gap_lines.append(f"  - {label}: {markdown_literal(display or 'Unavailable')}")
         report_text += "\n---\n\n" + "\n".join(gap_lines) + "\n"
     report_status = _combined_report_status(care_checks, current_fleet_rows, len(evidence_gaps))
     return (

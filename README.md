@@ -380,6 +380,14 @@ inconsistent report time. This applies to full-fleet, client-scoped, inline, and
 downloaded reports, including empty inventories and monitoring gaps. Observation
 timestamps and the inclusive freshness boundary are unchanged.
 
+Each exported monitoring gap also lists its **Recorded fleet snapshot** and
+**Recorded care check** times, including the current source when only its partner
+is incomplete. Stored timezone offsets and malformed timestamp text remain
+visible for investigation; whitespace is collapsed to one line and Markdown is
+escaped. Missing or blank times display **Unavailable**. These diagnostic labels
+appear in Markdown exports and the structured report's text, stay account-scoped,
+and do not make incomplete evidence current, run checks, or change saved data.
+
 Use the dashboard's **Client report** selector to open an account-scoped Markdown
 report without editing a URL. The list is sorted and deduplicated from the site
 registry, includes **Unassigned**, and includes accounts with no observations yet

@@ -1481,7 +1481,16 @@ def test_report_gaps_identify_same_named_sites_by_url_in_stable_order(tmp_path):
     assert len(gap_lines) == 2
     for url, line in zip(sorted(urls), gap_lines):
         assert f"Site URL: {markdown_literal(url)}." in line
-    assert client.get("/report").text.splitlines()[-len(gap_lines):] == gap_lines
+    expected_gap_lines = [
+        line
+        for gap_line in gap_lines
+        for line in (
+            gap_line,
+            "  - Recorded fleet snapshot: Unavailable",
+            "  - Recorded care check: Unavailable",
+        )
+    ]
+    assert client.get("/report").text.splitlines()[-len(expected_gap_lines):] == expected_gap_lines
 
 
 def test_api_report_status_reflects_current_site_risk(tmp_path):
