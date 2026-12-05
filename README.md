@@ -206,10 +206,12 @@ inventories return `[]` without changing their existing health decisions.
 Inline and downloaded JSON include the same details; exports remain read-only.
 
 Markdown and structured reports read the registry, latest fleet snapshots, and
-latest care checks in one short SQLite read transaction. A concurrent capture,
-account change, or site removal cannot split those reads across different
-database states. The WAL reader does not reserve the writer lock and closes
-before report rendering; the next request sees newly committed evidence.
+latest care checks in one short SQLite read transaction. The dashboard (GET and
+HEAD `/`) uses the same reader for its headline, observation tables, monitoring
+gaps, account choices, and prepared site identity. A concurrent capture, account
+change, or site removal cannot split those reads across different database
+states. The WAL reader does not reserve the writer lock and closes before report
+or template rendering; the next request sees newly committed evidence.
 Account scoping, freshness rules, export formats, and saved observations are
 unchanged.
 

@@ -1,7 +1,8 @@
-"""Reports must not combine evidence from opposite sides of an atomic capture."""
+"""Dashboard and reports must not split evidence across an atomic capture."""
 from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timezone
+from unittest.mock import Mock
 import importlib
 import sqlite3
 import warnings
@@ -153,3 +154,72 @@ def test_report_snapshot_preserves_inventory_shapes_and_empty_results(tmp_path):
     before = store.health_counts()
     assert store.report_evidence() == expected
     assert store.health_counts() == before
+
+
+@pytest.mark.parametrize("method", ["get", "head"])
+@pytest.mark.parametrize("selected", [False, True])
+@pytest.mark.parametrize("phase", ["before-fleet", "before-care"])
+def test_dashboard_uses_one_database_snapshot(tmp_path, monkeypatch, method, selected, phase):
+    monkeypatch.setenv("WP_FLEET_OPS_DB", str(tmp_path / "dashboard.sqlite3"))
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="Using `httpx` with `starlette.testclient` is deprecated.*")
+        from fastapi.testclient import TestClient
+    import wp_fleet_ops.main as main
+
+    importlib.reload(main)
+
+    class DashboardClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            instant = datetime(2026, 12, 5, 5, tzinfo=timezone.utc)
+            return instant.astimezone(tz) if tz is not None else instant.replace(tzinfo=None)
+
+    monkeypatch.setattr(main, "datetime", DashboardClock)
+    capture(main.store)
+    attempts, readers = interleaved_capture(main.store, monkeypatch, phase)
+    original_render = main.templates.TemplateResponse
+
+    def render_after_reader_closes(*args, **kwargs):
+        # Database snapshots must not stay open during potentially slow template
+        # rendering. Closing the reader also releases its WAL checkpoint pin.
+        for reader in readers:
+            with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+                reader.execute("select 1")
+        return original_render(*args, **kwargs)
+
+    render = Mock(side_effect=render_after_reader_closes)
+    monkeypatch.setattr(main.templates, "TemplateResponse", render)
+    params = {"site": "https://report-snapshot.example"} if selected else {}
+    with TestClient(main.app) as client:
+        response = getattr(client, method)("/", params=params)
+        assert response.status_code == 200
+        assert attempts == ["committed"], "The dashboard reader must not block an atomic capture."
+        context = render.call_args.args[2]
+        assert context["fleet_summary"]["overall_status"] == "green"
+        assert context["fleet_summary"]["sites"] == 1
+        assert context["fleet_summary"]["current_evidence_count"] == 1
+        assert context["monitoring_gaps"] == []
+        assert context["report_clients"] == ["Client"]
+        assert len(context["sites"]) == len(context["fleet_rows"]) == len(context["care_checks"]) == 1
+        assert context["fleet_rows"][0]["current_status"] == "green"
+        assert context["care_checks"][0]["current_status"] == "green"
+        assert (context["selected_site"] is not None) == selected
+        assert len(readers) == 1, "The registry and both tables must share one reader."
+        if method == "get":
+            assert 'data-fleet-status="green"' in response.text
+            assert "New Site" not in response.text
+        else:
+            assert response.content == b""
+
+        # The next page must pick up both the new capture and registry entry,
+        # keeping summary, tables, and evidence gaps consistent with each other.
+        assert client.get("/", params=params).status_code == 200
+        current = render.call_args.args[2]
+        assert current["fleet_summary"]["overall_status"] == "red"
+        assert current["fleet_summary"]["sites"] == 2
+        assert current["fleet_summary"]["current_evidence_count"] == 1
+        assert current["fleet_summary"]["monitoring_gap_count"] == 1
+        assert current["fleet_rows"][0]["current_status"] == "red"
+        assert current["care_checks"][0]["current_status"] == "red"
+        assert current["monitoring_gaps"][0]["url"] == "https://new-report.example"
+        assert main.store.health_counts() == {"sites": 2, "care_checks": 2, "fleet_snapshots": 2}

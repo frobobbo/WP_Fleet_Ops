@@ -1383,7 +1383,7 @@ def test_dashboard_reuses_one_consistent_inventory_snapshot(tmp_path, monkeypatc
     import wp_fleet_ops.main as main
 
     calls = {}
-    for method_name in ("latest_dashboard", "latest_care_checks", "list_sites"):
+    for method_name in ("report_evidence", "_latest_dashboard", "_latest_care_checks", "_list_sites"):
         original = getattr(main.store, method_name)
         calls[method_name] = 0
 
@@ -1397,9 +1397,10 @@ def test_dashboard_reuses_one_consistent_inventory_snapshot(tmp_path, monkeypatc
 
     assert response.status_code == 200
     assert calls == {
-        "latest_dashboard": 1,
-        "latest_care_checks": 1,
-        "list_sites": 1,
+        "report_evidence": 1,
+        "_latest_dashboard": 1,
+        "_latest_care_checks": 1,
+        "_list_sites": 1,
     }
 
 

@@ -142,7 +142,7 @@ def test_prefill_uses_registered_identity_without_copying_observations(
 def test_prefill_normalizes_a_known_site_and_reuses_inventory_reads(prefill_client, monkeypatch):
     client, main = prefill_client
     main.store.upsert_site("Known", "https://known-prefill.example/path", "Known Client")
-    calls = {"list_sites": 0, "latest_dashboard": 0, "latest_care_checks": 0}
+    calls = {"report_evidence": 0, "_list_sites": 0, "_latest_dashboard": 0, "_latest_care_checks": 0}
     for method in calls:
         original = getattr(main.store, method)
 

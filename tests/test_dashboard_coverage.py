@@ -321,7 +321,7 @@ def test_dashboard_gap_list_includes_registry_only_sites_and_escapes_labels(cove
 def test_dashboard_gap_list_reuses_existing_inventory_reads(coverage_client, monkeypatch):
     client, main = coverage_client
     main.store.upsert_site("New site", "https://third.example", "Care Client")
-    calls = {"list_sites": 0, "latest_dashboard": 0, "latest_care_checks": 0}
+    calls = {"report_evidence": 0, "_list_sites": 0, "_latest_dashboard": 0, "_latest_care_checks": 0}
     for method in calls:
         original = getattr(main.store, method)
 

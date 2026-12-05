@@ -6969,7 +6969,10 @@ def api_account_agenda(limit: int = 10):
 def index(request: Request, site: str | None = None):
     selected_url = normalize_site_url(site) if site is not None else None
     now = datetime.now(timezone.utc)
-    fleet_rows = store.latest_dashboard()
+    # Share the report reader so a concurrent capture or registry edit cannot
+    # split the headline, observation tables, gaps, and form identity across
+    # database states. The short read transaction closes before rendering.
+    sites, fleet_rows, care_checks = store.report_evidence()
     snapshot_freshness_by_url = {}
     for row in fleet_rows:
         freshness, age_hours = _snapshot_freshness(
@@ -6980,7 +6983,6 @@ def index(request: Request, site: str | None = None):
         row["snapshot_freshness"] = freshness
         row["snapshot_age_hours"] = age_hours
         snapshot_freshness_by_url[row["url"]] = freshness
-    care_checks = store.latest_care_checks()
     care_check_freshness_by_url = {}
     current_care_status_by_url = {}
     for check in care_checks:
@@ -7029,7 +7031,6 @@ def index(request: Request, site: str | None = None):
             current_care_status_by_url[check["url"]]
             if check["evidence_status"] == "current" else "unknown"
         )
-    sites = store.list_sites()
     # Prefill identity only from the existing registry, never from arbitrary
     # query metadata or saved measurements. Opening a form is a read-only step.
     selected_site = next((item for item in sites if item["url"] == selected_url), None)
