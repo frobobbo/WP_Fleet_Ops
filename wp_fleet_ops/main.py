@@ -567,11 +567,12 @@ def _summary_payload(
 
 @app.get("/api/summary")
 def api_summary(client: str | None = None):
-    """Return compact fleet or client-scoped dashboard rollups."""
+    """Return compact rollups from one consistent inventory/evidence snapshot."""
     normalized_client = _normalize_client_filter(client)
+    tracked_sites, latest_fleet_rows, latest_care_checks = store.report_evidence()
     sites = [
         site
-        for site in store.list_sites()
+        for site in tracked_sites
         if normalized_client is None
         or (site.get("client") or "Unassigned") == normalized_client
     ]
@@ -583,12 +584,12 @@ def api_summary(client: str | None = None):
     site_urls = {site["url"] for site in sites}
     fleet_rows = [
         row
-        for row in store.latest_dashboard()
+        for row in latest_fleet_rows
         if normalized_client is None or row["url"] in site_urls
     ]
     care_checks = [
         check
-        for check in store.latest_care_checks()
+        for check in latest_care_checks
         if normalized_client is None or check["url"] in site_urls
     ]
     payload = _summary_payload(

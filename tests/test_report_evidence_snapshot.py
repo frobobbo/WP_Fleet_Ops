@@ -1,4 +1,4 @@
-"""Dashboard and reports must not split evidence across an atomic capture."""
+"""Dashboard, summaries, and reports must not split atomic evidence updates."""
 from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -223,3 +223,118 @@ def test_dashboard_uses_one_database_snapshot(tmp_path, monkeypatch, method, sel
         assert current["care_checks"][0]["current_status"] == "red"
         assert current["monitoring_gaps"][0]["url"] == "https://new-report.example"
         assert main.store.health_counts() == {"sites": 2, "care_checks": 2, "fleet_snapshots": 2}
+
+
+@pytest.fixture
+def summary_app(tmp_path, monkeypatch):
+    monkeypatch.setenv("WP_FLEET_OPS_DB", str(tmp_path / "summary.sqlite3"))
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="Using `httpx` with `starlette.testclient` is deprecated.*")
+        from fastapi.testclient import TestClient
+    import wp_fleet_ops.main as main
+
+    importlib.reload(main)
+
+    class SummaryClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            instant = datetime(2026, 12, 5, 5, tzinfo=timezone.utc)
+            return instant.astimezone(tz) if tz is not None else instant.replace(tzinfo=None)
+
+    monkeypatch.setattr(main, "datetime", SummaryClock)
+    capture(main.store)
+    with TestClient(main.app) as client:
+        yield main, client
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+@pytest.mark.parametrize("phase", ["before-fleet", "before-care"])
+def test_summary_uses_one_database_snapshot(summary_app, monkeypatch, scoped, phase):
+    main, client = summary_app
+    attempts, readers = interleaved_capture(main.store, monkeypatch, phase)
+    original_summary = main._summary_payload
+
+    def summarize_after_reader_closes(*args, **kwargs):
+        for reader in readers:
+            with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+                reader.execute("select 1")
+        return original_summary(*args, **kwargs)
+
+    monkeypatch.setattr(main, "_summary_payload", summarize_after_reader_closes)
+    params = {"client": "  Client  "} if scoped else {}
+    response = client.get("/api/summary", params=params)
+    assert response.status_code == 200
+    assert attempts == ["committed"], "Summary reads must not block an atomic WAL capture."
+    payload = response.json()
+    assert payload["client"] == ("Client" if scoped else None)
+    assert payload["generated_at"] == "2026-12-05T05:00:00+00:00"
+    assert payload["overall_status"] == "green"
+    assert payload["sites"] == payload["fleet_snapshots"] == payload["care_checks"] == 1
+    assert payload["current_evidence_count"] == payload["healthy_sites"] == 1
+    assert payload["monitoring_gap_count"] == payload["critical_alerts"] == 0
+    assert payload["paired_coverage_percent"] == 100
+    assert len(readers) == 1, "Summary inventory and evidence must share one reader."
+
+    current = client.get("/api/summary", params=params).json()
+    assert current["overall_status"] == "red"
+    assert current["sites"] == 2
+    assert current["fleet_snapshots"] == current["care_checks"] == 1
+    assert current["current_evidence_count"] == current["needs_attention"] == 1
+    assert current["monitoring_gap_count"] == current["critical_alerts"] == 1
+    assert current["healthy_sites"] == 0
+    assert current["paired_coverage_percent"] == 50
+    assert main.store.health_counts() == {"sites": 2, "care_checks": 2, "fleet_snapshots": 2}
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+@pytest.mark.parametrize("phase", ["before-fleet", "before-care"])
+@pytest.mark.parametrize("change", ["reassign", "remove"])
+def test_summary_keeps_registry_and_evidence_in_the_same_scope(summary_app, monkeypatch, scoped, phase, change):
+    main, client = summary_app
+    store = main.store
+    attempts, readers = [], []
+
+    class RegistryChangingConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            trigger = "join snapshots sn on sn.id" if phase == "before-fleet" else "join care_checks c on c.id"
+            if trigger in sql and not attempts:
+                with closing(sqlite3.connect(store.path, timeout=0)) as writer, writer:
+                    if change == "reassign":
+                        writer.row_factory = sqlite3.Row
+                        capture(store, failing=True, connection=writer)
+                        writer.execute("update sites set client='Other Client'")
+                    else:
+                        writer.execute("delete from care_checks")
+                        writer.execute("delete from snapshots")
+                        writer.execute("delete from sites")
+                attempts.append("committed")
+            return super().execute(sql, *args, **kwargs)
+
+    def connect():
+        con = sqlite3.connect(store.path, factory=RegistryChangingConnection, check_same_thread=False)
+        con.row_factory = sqlite3.Row
+        readers.append(con)
+        return con
+
+    monkeypatch.setattr(store, "_connect", connect)
+    params = {"client": "Client"} if scoped else {}
+    response = client.get("/api/summary", params=params)
+    assert response.status_code == 200
+    assert attempts == ["committed"]
+    payload = response.json()
+    assert payload["overall_status"] == "green"
+    assert payload["sites"] == payload["fleet_snapshots"] == payload["care_checks"] == 1
+    assert payload["current_evidence_count"] == payload["healthy_sites"] == 1
+    assert payload["monitoring_gap_count"] == 0
+    assert len(readers) == 1
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        readers[0].execute("select 1")
+
+    current = client.get("/api/summary", params=params)
+    if scoped:
+        assert current.status_code == 404
+        assert current.json() == {"detail": "No tracked sites found for client 'Client'."}
+    else:
+        assert current.status_code == 200
+        assert current.json()["sites"] == (1 if change == "reassign" else 0)
+        assert current.json()["overall_status"] == ("red" if change == "reassign" else "yellow")
