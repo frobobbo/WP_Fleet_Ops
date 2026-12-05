@@ -230,7 +230,7 @@ def test_snapshot_lock_contention_is_retryable_and_recovers_atomically(tmp_path,
     }
 
 
-@pytest.mark.parametrize("path", ["/", "/report", "/api/sites"])
+@pytest.mark.parametrize("path", ["/", "/report", "/api/report", "/api/sites"])
 @pytest.mark.parametrize(
     "error_code",
     [sqlite3.SQLITE_BUSY, sqlite3.SQLITE_BUSY_SNAPSHOT, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_LOCKED_SHAREDCACHE],
@@ -245,7 +245,9 @@ def test_read_lock_errors_use_codes_not_database_error_text(tmp_path, monkeypatc
     def blocked_read():
         raise error
 
-    monkeypatch.setattr(main.store, "latest_dashboard", blocked_read)
+    # Inject at the shared connection boundary: reports now read all three
+    # inventories through report_evidence(), not separate dashboard reads.
+    monkeypatch.setattr(main.store, "_connect", blocked_read)
     response = client.get(path)
     assert response.status_code == 503
     assert response.headers["Retry-After"] == "1"

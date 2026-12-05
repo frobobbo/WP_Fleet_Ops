@@ -36,7 +36,7 @@ def test_store_closes_initialization_connection(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     "operation",
     [
-        "upsert_site", "list_sites", "health_counts", "save_care_check",
+        "upsert_site", "list_sites", "report_evidence", "health_counts", "save_care_check",
         "latest_care_checks", "recent_care_checks", "count_care_checks",
         "save_snapshot", "save_observation", "latest_dashboard",
         "recent_snapshots", "count_snapshots", "recent_trend_snapshots",

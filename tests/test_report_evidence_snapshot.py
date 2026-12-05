@@ -1,0 +1,155 @@
+"""Reports must not combine evidence from opposite sides of an atomic capture."""
+from contextlib import closing
+from dataclasses import replace
+from datetime import datetime, timezone
+import importlib
+import sqlite3
+import warnings
+
+import pytest
+
+from wp_fleet_ops.checks import evaluate_site
+from wp_fleet_ops.fleet import FleetSite, calculate_health_score, generate_alerts
+from wp_fleet_ops.storage import FleetOpsStore
+
+
+def capture(store, *, failing=False, connection=None):
+    name, url = "Report Site", "https://report-snapshot.example"
+    site = FleetSite(name, url, not failing, 90, 0, 12, 100, 3)
+    check = evaluate_site(
+        name, url, 503 if failing else 200, 100, 90, "unknown", 0, 12,
+        {}, security_header_count=3,
+    )
+    check = replace(check, checked_at="2026-12-05T04:00:00+00:00")
+    if connection is None:
+        ids = store.save_observation(
+            name, url, "Client", site, calculate_health_score(site), generate_alerts(site), check,
+        )
+        with closing(store._connect()) as con, con:
+            con.execute("update snapshots set captured_at=? where id=?", (check.checked_at, ids["snapshot_id"]))
+    else:
+        site_id = store._upsert_site(connection, name, url, "Client")
+        snapshot_id = store._insert_snapshot(connection, site_id, site, calculate_health_score(site), generate_alerts(site))
+        connection.execute("update snapshots set captured_at=? where id=?", (check.checked_at, snapshot_id))
+        store._insert_care_check(connection, site_id, check)
+
+
+def interleaved_capture(store, monkeypatch, phase):
+    """Commit a real writer between registry, fleet, and care queries."""
+    attempts = []
+    readers = []
+
+    class InterleavingConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            trigger = "join snapshots sn on sn.id" if phase == "before-fleet" else "join care_checks c on c.id"
+            if trigger in sql and not attempts:
+                with closing(sqlite3.connect(store.path, timeout=0)) as writer, writer:
+                    writer.row_factory = sqlite3.Row
+                    capture(store, failing=True, connection=writer)
+                    store._upsert_site(writer, "New Site", "https://new-report.example", "Client")
+                attempts.append("committed")
+            return super().execute(sql, *args, **kwargs)
+
+    def connect():
+        # TestClient executes sync endpoints in a worker thread; allow the test
+        # thread to prove the returned reader was closed after the response.
+        con = sqlite3.connect(store.path, factory=InterleavingConnection, check_same_thread=False)
+        con.row_factory = sqlite3.Row
+        con.execute("pragma foreign_keys = on")
+        readers.append(con)
+        return con
+
+    monkeypatch.setattr(store, "_connect", connect)
+    return attempts, readers
+
+
+@pytest.mark.parametrize("endpoint", ["/report", "/api/report"])
+@pytest.mark.parametrize("download", [False, True])
+@pytest.mark.parametrize("scoped", [False, True])
+@pytest.mark.parametrize("phase", ["before-fleet", "before-care"])
+def test_report_uses_one_database_snapshot(tmp_path, monkeypatch, endpoint, download, scoped, phase):
+    monkeypatch.setenv("WP_FLEET_OPS_DB", str(tmp_path / "report.sqlite3"))
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="Using `httpx` with `starlette.testclient` is deprecated.*")
+        from fastapi.testclient import TestClient
+    import wp_fleet_ops.main as main
+
+    importlib.reload(main)
+
+    class ReportClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            instant = datetime(2026, 12, 5, 5, tzinfo=timezone.utc)
+            return instant.astimezone(tz) if tz is not None else instant.replace(tzinfo=None)
+
+    monkeypatch.setattr(main, "datetime", ReportClock)
+    capture(main.store)
+    params = {"download": str(download).lower()}
+    if scoped:
+        params["client"] = "Client"
+    attempts, readers = interleaved_capture(main.store, monkeypatch, phase)
+    with TestClient(main.app) as client:
+        response = client.get(endpoint, params=params)
+        assert response.status_code == 200
+        assert attempts == ["committed"], "A WAL reader must not block the concurrent capture."
+        if endpoint == "/api/report":
+            payload = response.json()
+            assert payload["status"] == "green", "The first report must retain both pre-capture observations."
+            assert payload["tracked_site_count"] == payload["current_evidence_count"] == 1
+            assert payload["monitoring_gaps"] == []
+            text = payload["report"]
+        else:
+            text = response.text
+        assert "New Site" not in text
+        assert "Investigate uptime" not in text
+        assert "appears down" not in text
+        assert "Monitoring Evidence Gaps" not in text
+        assert len(readers) == 1, "Registry and both evidence queries must share one connection."
+        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+            readers[0].execute("select 1")
+
+        # A later request must see the committed capture and new registry entry,
+        # rather than accidentally retaining the old reader snapshot or writer lock.
+        current = client.get("/api/report", params={"client": "Client"} if scoped else {}).json()
+        assert current["status"] == "red"
+        assert current["tracked_site_count"] == 2
+        assert current["current_evidence_count"] == 1
+        assert current["monitoring_gap_count"] == 1
+        assert current["monitoring_gaps"][0]["url"] == "https://new-report.example"
+        assert main.store.health_counts() == {"sites": 2, "care_checks": 2, "fleet_snapshots": 2}
+
+
+def test_report_snapshot_is_read_only_and_closes_on_failure(tmp_path, monkeypatch):
+    store = FleetOpsStore(tmp_path / "failed-read.sqlite3")
+    capture(store)
+    before = store.health_counts()
+    con = store._connect()
+    denied = []
+
+    def authorize(action, table, *_args):
+        if action == sqlite3.SQLITE_READ and table == "care_checks":
+            denied.append(table)
+            return sqlite3.SQLITE_DENY
+        assert action not in (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE)
+        return sqlite3.SQLITE_OK
+
+    con.set_authorizer(authorize)
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_connect", lambda: con)
+        with pytest.raises(sqlite3.DatabaseError, match="prohibited"):
+            store.report_evidence()
+    assert denied
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        con.execute("select 1")
+    assert store.health_counts() == before
+
+
+def test_report_snapshot_preserves_inventory_shapes_and_empty_results(tmp_path):
+    store = FleetOpsStore(tmp_path / "shapes.sqlite3")
+    assert store.report_evidence() == ([], [], [])
+    capture(store)
+    store.upsert_site("Registry only", "https://registry-only.example", "")
+    expected = (store.list_sites(), store.latest_dashboard(), store.latest_care_checks())
+    before = store.health_counts()
+    assert store.report_evidence() == expected
+    assert store.health_counts() == before

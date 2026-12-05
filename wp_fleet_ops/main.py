@@ -7273,9 +7273,10 @@ def _build_text_report(
     """Build a fleet or client report from current paired monitoring evidence."""
     normalized_client = _normalize_client_filter(client)
     now = now or datetime.now(timezone.utc)
+    sites, snapshots, care_rows = store.report_evidence()
     tracked_sites = [
         site
-        for site in store.list_sites()
+        for site in sites
         if normalized_client is None
         or (site.get("client") or "Unassigned") == normalized_client
     ]
@@ -7285,8 +7286,8 @@ def _build_text_report(
             detail=f"No tracked sites found for client '{normalized_client}'.",
         )
     tracked_urls = {site["url"] for site in tracked_sites}
-    latest_snapshots = [row for row in store.latest_dashboard() if row["url"] in tracked_urls]
-    latest_care_checks = [row for row in store.latest_care_checks() if row["url"] in tracked_urls]
+    latest_snapshots = [row for row in snapshots if row["url"] in tracked_urls]
+    latest_care_checks = [row for row in care_rows if row["url"] in tracked_urls]
     snapshots_by_url = {row["url"]: row for row in latest_snapshots}
     care_checks_by_url = {row["url"]: row for row in latest_care_checks}
     current_urls: set[str] = set()

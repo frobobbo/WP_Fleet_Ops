@@ -205,6 +205,14 @@ evaluation time, and deterministic account/name/URL order as the Markdown gaps;
 inventories return `[]` without changing their existing health decisions.
 Inline and downloaded JSON include the same details; exports remain read-only.
 
+Markdown and structured reports read the registry, latest fleet snapshots, and
+latest care checks in one short SQLite read transaction. A concurrent capture,
+account change, or site removal cannot split those reads across different
+database states. The WAL reader does not reserve the writer lock and closes
+before report rendering; the next request sees newly committed evidence.
+Account scoping, freshness rules, export formats, and saved observations are
+unchanged.
+
 Structured gaps also include `snapshot_age_hours` and `care_check_age_hours`,
 using the same UTC evaluation time and one-decimal-hour rounding as
 `/api/monitoring-coverage`. Missing or invalid source times use `null`;

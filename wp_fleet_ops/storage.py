@@ -140,9 +140,26 @@ class FleetOpsStore:
 
     def list_sites(self) -> list[dict]:
         with closing(self._connect()) as con, con:
-            # A display name is not unique. Use the canonical URL to keep
-            # directories and exports stable regardless of insertion order.
-            return [dict(r) for r in con.execute("select * from sites order by name, url")]
+            return self._list_sites(con)
+
+    @staticmethod
+    def _list_sites(con: sqlite3.Connection) -> list[dict]:
+        # A display name is not unique. Use the canonical URL to keep
+        # directories and exports stable regardless of insertion order.
+        return [dict(r) for r in con.execute("select * from sites order by name, url")]
+
+    def report_evidence(self) -> tuple[list[dict], list[dict], list[dict]]:
+        """Read registry and paired evidence from one consistent WAL snapshot."""
+        with closing(self._connect()) as con, con:
+            # The connection context alone does not start a read transaction.
+            # BEGIN pins all three SELECTs to the first query's database state,
+            # without reserving the writer lock or holding it during rendering.
+            con.execute("begin")
+            return (
+                self._list_sites(con),
+                self._latest_dashboard(con),
+                self._latest_care_checks(con),
+            )
 
     def health_counts(self) -> dict[str, int]:
         """Return persistence counters after proving the database is writable.
@@ -210,6 +227,11 @@ class FleetOpsStore:
         return int(cur.lastrowid)
 
     def latest_care_checks(self) -> list[dict]:
+        with closing(self._connect()) as con, con:
+            return self._latest_care_checks(con)
+
+    @staticmethod
+    def _latest_care_checks(con: sqlite3.Connection) -> list[dict]:
         # Start from the registry and seek one indexed row per site instead of
         # grouping the entire history on every dashboard/report request.
         sql = """
@@ -219,14 +241,13 @@ class FleetOpsStore:
         )
         order by s.name, s.url
         """
-        with closing(self._connect()) as con, con:
-            rows = []
-            for r in con.execute(sql):
-                d = dict(r)
-                d["actions"] = json.loads(d.pop("actions_json"))
-                d["security_headers"] = json.loads(d["raw_json"]).get("security_headers", {})
-                rows.append(d)
-            return rows
+        rows = []
+        for r in con.execute(sql):
+            d = dict(r)
+            d["actions"] = json.loads(d.pop("actions_json"))
+            d["security_headers"] = json.loads(d["raw_json"]).get("security_headers", {})
+            rows.append(d)
+        return rows
 
     def recent_care_checks(
         self,
@@ -353,6 +374,11 @@ class FleetOpsStore:
             }
 
     def latest_dashboard(self) -> list[dict]:
+        with closing(self._connect()) as con, con:
+            return self._latest_dashboard(con)
+
+    @staticmethod
+    def _latest_dashboard(con: sqlite3.Connection) -> list[dict]:
         # Reuse the per-site history index; work should grow with the registry,
         # not every snapshot retained since the application was installed.
         sql = """
@@ -362,13 +388,12 @@ class FleetOpsStore:
         )
         order by sn.score asc, s.name, s.url
         """
-        with closing(self._connect()) as con, con:
-            rows = []
-            for r in con.execute(sql):
-                d = dict(r)
-                d["alerts"] = json.loads(d.pop("alerts_json"))
-                rows.append(d)
-            return rows
+        rows = []
+        for r in con.execute(sql):
+            d = dict(r)
+            d["alerts"] = json.loads(d.pop("alerts_json"))
+            rows.append(d)
+        return rows
 
     def recent_snapshots(
         self,
