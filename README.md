@@ -216,6 +216,9 @@ coverage counts, and minimum capture guidance on the same registry and evidence.
 The `/api/sites` and `/api/site-directory` inventories also share that reader,
 keeping site identity, account scope, paired health, and directory gap counts
 consistent when observations or registrations change during a request.
+`/api/clients` reads its account registry and paired observations from the same
+snapshot too, keeping account membership, health counts, priority ordering, and
+coverage totals consistent during concurrent captures, reassignments, or removals.
 A concurrent capture, account change, or site removal cannot split those reads
 across different database states. The WAL reader does not reserve the writer
 lock and closes before calculating results, generating reports, or rendering

@@ -1,4 +1,4 @@
-"""Dashboard, inventories, summaries, coverage, and reports must not split evidence updates."""
+"""Dashboard, inventories, client rollups, coverage, and reports must not split evidence updates."""
 from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -512,3 +512,92 @@ def test_site_inventories_use_one_database_snapshot(summary_app, monkeypatch, en
             assert latest["site_count"] == expected_count
             if endpoint == "/api/site-directory":
                 assert latest["monitoring_gap_count"] == int(change == "capture")
+
+
+@pytest.mark.parametrize("phase", ["after-fleet", "after-care"])
+@pytest.mark.parametrize("change", ["capture", "reassign", "unassign", "remove"])
+def test_client_rollups_use_one_database_snapshot(summary_app, monkeypatch, phase, change):
+    main, client = summary_app
+    store = main.store
+    attempts, readers = [], []
+
+    class ClientChangingConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            result = super().execute(sql, *args, **kwargs)
+            trigger = "join snapshots sn on sn.id" if phase == "after-fleet" else "join care_checks c on c.id"
+            if trigger in sql and not attempts:
+                with closing(sqlite3.connect(store.path, timeout=0)) as writer, writer:
+                    writer.row_factory = sqlite3.Row
+                    if change == "capture":
+                        capture(store, failing=True, connection=writer)
+                        store._upsert_site(writer, "New Site", "https://new-report.example", "Client")
+                    elif change in ("reassign", "unassign"):
+                        capture(store, failing=True, connection=writer)
+                        writer.execute("update sites set client=?", ("Other Client" if change == "reassign" else "",))
+                    else:
+                        writer.execute("delete from care_checks")
+                        writer.execute("delete from snapshots")
+                        writer.execute("delete from sites")
+                attempts.append("committed")
+            return result
+
+    def connect():
+        con = sqlite3.connect(store.path, factory=ClientChangingConnection, check_same_thread=False)
+        con.row_factory = sqlite3.Row
+
+        def authorize(action, *_args):
+            assert action not in (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE)
+            return sqlite3.SQLITE_OK
+
+        con.set_authorizer(authorize)
+        readers.append(con)
+        return con
+
+    monkeypatch.setattr(store, "_connect", connect)
+    original_status = main._paired_site_status
+
+    def status_after_reader_closes(*args):
+        for reader in readers:
+            with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+                reader.execute("select 1")
+        return original_status(*args)
+
+    monkeypatch.setattr(main, "_paired_site_status", status_after_reader_closes)
+    response = client.get("/api/clients")
+    assert response.status_code == 200
+    assert attempts == ["committed"], "The account reader must not block a concurrent WAL writer."
+    payload = response.json()
+    assert payload["generated_at"] == "2026-12-05T05:00:00+00:00"
+    assert payload["client_count"] == payload["current_evidence_count"] == 1
+    assert payload["monitoring_gap_count"] == 0
+    assert payload["paired_coverage_percent"] == 100
+    row = payload["clients"][0]
+    assert row["client"] == "Client"
+    assert row["site_count"] == row["current_evidence_count"] == row["healthy_sites"] == 1
+    assert row["current_snapshot_count"] == row["current_care_check_count"] == 1
+    assert row["needs_attention"] == row["critical_alerts"] == row["monitoring_gap_count"] == 0
+    assert row["average_score"] == 100
+    assert row["status"] == "green", "A committed change must not split the account's paired evidence."
+    assert len(readers) == 1, "Client registry and paired evidence must share one reader."
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        readers[0].execute("select 1")
+
+    # The next request sees the committed change, never a retained old snapshot.
+    current = client.get("/api/clients")
+    assert current.status_code == 200
+    latest = current.json()
+    if change == "remove":
+        assert latest["client_count"] == latest["current_evidence_count"] == 0
+        assert latest["paired_coverage_percent"] == 0
+        assert latest["clients"] == []
+    else:
+        assert latest["client_count"] == 1
+        observed = latest["clients"][0]
+        expected_client = {"capture": "Client", "reassign": "Other Client", "unassign": "Unassigned"}[change]
+        assert observed["client"] == expected_client
+        assert observed["status"] == "red"
+        assert observed["needs_attention"] == observed["critical_alerts"] == 1
+        assert observed["healthy_sites"] == 0
+        assert observed["site_count"] == (2 if change == "capture" else 1)
+        assert observed["monitoring_gap_count"] == int(change == "capture")
+        assert latest["paired_coverage_percent"] == (50 if change == "capture" else 100)

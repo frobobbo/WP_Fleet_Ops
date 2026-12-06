@@ -971,10 +971,11 @@ def api_monitoring_coverage(client: str | None = None):
 def api_clients():
     """Return account health only when paired fleet and care evidence is current."""
     now = datetime.now(timezone.utc)
-    latest_by_url = {row["url"]: row for row in store.latest_dashboard()}
-    latest_care_by_url = {row["url"]: row for row in store.latest_care_checks()}
+    registry, snapshots, care_checks = store.report_evidence()
+    latest_by_url = {row["url"]: row for row in snapshots}
+    latest_care_by_url = {row["url"]: row for row in care_checks}
     client_rows: dict[str, dict] = {}
-    for site in store.list_sites():
+    for site in registry:
         client_name = site.get("client") or "Unassigned"
         summary = client_rows.setdefault(
             client_name,
