@@ -874,12 +874,13 @@ def _monitoring_coverage_action(snapshot_freshness: str, care_check_freshness: s
 
 @app.get("/api/monitoring-coverage")
 def api_monitoring_coverage(client: str | None = None):
-    """Return paired fleet and care evidence, optionally scoped to one client."""
+    """Return paired coverage from one consistent registry/evidence snapshot."""
     now = datetime.now(timezone.utc)
     normalized_client = _normalize_client_filter(client)
+    registry, latest_snapshots, latest_care_checks = store.report_evidence()
     tracked_sites = [
         site
-        for site in store.list_sites()
+        for site in registry
         if normalized_client is None
         or (site.get("client") or "Unassigned") == normalized_client
     ]
@@ -891,8 +892,8 @@ def api_monitoring_coverage(client: str | None = None):
                 "client": normalized_client,
             },
         )
-    snapshots_by_url = {row["url"]: row for row in store.latest_dashboard()}
-    care_checks_by_url = {row["url"]: row for row in store.latest_care_checks()}
+    snapshots_by_url = {row["url"]: row for row in latest_snapshots}
+    care_checks_by_url = {row["url"]: row for row in latest_care_checks}
     sites = []
     for site in tracked_sites:
         snapshot = snapshots_by_url.get(site["url"])

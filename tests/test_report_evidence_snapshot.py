@@ -1,4 +1,4 @@
-"""Dashboard, summaries, and reports must not split atomic evidence updates."""
+"""Dashboard, summaries, coverage, and reports must not split evidence updates."""
 from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -338,3 +338,94 @@ def test_summary_keeps_registry_and_evidence_in_the_same_scope(summary_app, monk
         assert current.status_code == 200
         assert current.json()["sites"] == (1 if change == "reassign" else 0)
         assert current.json()["overall_status"] == ("red" if change == "reassign" else "yellow")
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+@pytest.mark.parametrize("phase", ["before-fleet", "before-care"])
+@pytest.mark.parametrize("change", ["capture", "reassign", "remove"])
+def test_monitoring_coverage_uses_one_database_snapshot(summary_app, monkeypatch, scoped, phase, change):
+    main, client = summary_app
+    store = main.store
+    if change == "capture":
+        with closing(store._connect()) as con, con:
+            con.execute("update snapshots set captured_at='2026-11-01T04:00:00+00:00'")
+            con.execute("update care_checks set checked_at='2026-11-01T04:00:00+00:00'")
+    attempts, readers = [], []
+
+    class CoverageChangingConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            trigger = "join snapshots sn on sn.id" if phase == "before-fleet" else "join care_checks c on c.id"
+            if trigger in sql and not attempts:
+                with closing(sqlite3.connect(store.path, timeout=0)) as writer, writer:
+                    writer.row_factory = sqlite3.Row
+                    if change == "capture":
+                        capture(store, connection=writer)
+                        store._upsert_site(writer, "New Site", "https://new-report.example", "Client")
+                    elif change == "reassign":
+                        writer.execute("update sites set client='Other Client'")
+                    else:
+                        writer.execute("delete from care_checks")
+                        writer.execute("delete from snapshots")
+                        writer.execute("delete from sites")
+                attempts.append("committed")
+            return super().execute(sql, *args, **kwargs)
+
+    def connect():
+        con = sqlite3.connect(store.path, factory=CoverageChangingConnection, check_same_thread=False)
+        con.row_factory = sqlite3.Row
+        readers.append(con)
+        return con
+
+    monkeypatch.setattr(store, "_connect", connect)
+    original_action = main._monitoring_coverage_action
+
+    def action_after_reader_closes(*args):
+        for reader in readers:
+            with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+                reader.execute("select 1")
+        return original_action(*args)
+
+    monkeypatch.setattr(main, "_monitoring_coverage_action", action_after_reader_closes)
+    params = {"client": "  Client  "} if scoped else {}
+    response = client.get("/api/monitoring-coverage", params=params)
+    assert response.status_code == 200
+    assert attempts == ["committed"], "A coverage reader must not block the concurrent WAL writer."
+    payload = response.json()
+    assert payload["client"] == ("Client" if scoped else None)
+    assert payload["generated_at"] == "2026-12-05T05:00:00+00:00"
+    assert payload["tracked_site_count"] == 1
+    assert payload["current_evidence_count"] == (0 if change == "capture" else 1)
+    assert payload["monitoring_gap_count"] == (1 if change == "capture" else 0)
+    assert payload["combined_coverage_percent"] == (0 if change == "capture" else 100)
+    assert payload["status"] == ("yellow" if change == "capture" else "green")
+    row = payload["sites"][0]
+    assert row["client"] == "Client"
+    assert row["snapshot_freshness"] == row["care_check_freshness"] == (
+        "stale" if change == "capture" else "current"
+    )
+    assert row["recommended_action"] == original_action(row["snapshot_freshness"], row["care_check_freshness"])
+    assert len(readers) == 1, "Coverage registry and paired observations must share one reader."
+
+    # Only the next request may see the new registry and evidence together.
+    current = client.get("/api/monitoring-coverage", params=params)
+    if scoped and change != "capture":
+        assert current.status_code == 404
+        assert current.json() == {
+            "detail": "No tracked sites found for client 'Client'.", "client": "Client",
+        }
+    else:
+        assert current.status_code == 200
+        latest = current.json()
+        if change == "capture":
+            assert latest["tracked_site_count"] == 2
+            assert latest["current_evidence_count"] == latest["monitoring_gap_count"] == 1
+            assert latest["snapshot_current_count"] == latest["care_check_current_count"] == 1
+            assert latest["combined_coverage_percent"] == 50
+            assert latest["sites"][0]["url"] == "https://new-report.example"
+        elif change == "reassign":
+            assert latest["status"] == "green"
+            assert latest["sites"][0]["client"] == "Other Client"
+        else:
+            assert latest["status"] == "yellow"
+            assert latest["tracked_site_count"] == latest["combined_coverage_percent"] == 0
+            assert latest["sites"] == []

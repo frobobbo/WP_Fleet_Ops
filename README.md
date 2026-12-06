@@ -210,11 +210,13 @@ latest care checks in one short SQLite read transaction. The dashboard (GET and
 HEAD `/`) uses the same reader for its headline, observation tables, monitoring
 gaps, account choices, and prepared site identity. `/api/summary` also uses this
 reader for both full-fleet and client-scoped rollups, keeping its site counts,
-paired coverage, and health decisions on the same database state. A concurrent
-capture, account change, or site removal cannot split those reads across different
-database states. The WAL reader does not reserve the writer lock and closes before
-summary calculation, report generation, or template rendering; the next request
-sees newly committed evidence.
+paired coverage, and health decisions on the same database state.
+`/api/monitoring-coverage` uses that reader too, keeping its source ages, paired
+coverage counts, and minimum capture guidance on the same registry and evidence.
+A concurrent capture, account change, or site removal cannot split those reads
+across different database states. The WAL reader does not reserve the writer
+lock and closes before calculating results, generating reports, or rendering
+templates; the next request sees newly committed evidence.
 Account scoping, freshness rules, export formats, and saved observations are
 unchanged.
 
