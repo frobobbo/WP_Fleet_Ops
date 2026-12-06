@@ -219,6 +219,9 @@ consistent when observations or registrations change during a request.
 `/api/clients` reads its account registry and paired observations from the same
 snapshot too, keeping account membership, health counts, priority ordering, and
 coverage totals consistent during concurrent captures, reassignments, or removals.
+`/api/actions` uses that same snapshot for account scope, paired coverage, and
+prioritized alerts, so a concurrent capture cannot mix new care evidence with
+an older fleet read, and account changes cannot mislabel queued work.
 A concurrent capture, account change, or site removal cannot split those reads
 across different database states. The WAL reader does not reserve the writer
 lock and closes before calculating results, generating reports, or rendering

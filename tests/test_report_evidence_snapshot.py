@@ -601,3 +601,105 @@ def test_client_rollups_use_one_database_snapshot(summary_app, monkeypatch, phas
         assert observed["site_count"] == (2 if change == "capture" else 1)
         assert observed["monitoring_gap_count"] == int(change == "capture")
         assert latest["paired_coverage_percent"] == (50 if change == "capture" else 100)
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+@pytest.mark.parametrize("phase", ["before-fleet", "before-care"])
+@pytest.mark.parametrize("change", ["capture", "reassign", "unassign", "remove"])
+def test_action_queue_uses_one_database_snapshot(summary_app, monkeypatch, scoped, phase, change):
+    main, client = summary_app
+    store = main.store
+    if change == "capture":
+        # A failing fleet snapshot must not acquire current paired evidence from
+        # a later healthy capture, creating an incident that never existed.
+        capture(store, failing=True)
+        with closing(store._connect()) as con, con:
+            con.execute("update care_checks set checked_at='2026-11-01T04:00:00+00:00'")
+    attempts, readers = [], []
+
+    class ActionChangingConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            trigger = "join snapshots sn on sn.id" if phase == "before-fleet" else "join care_checks c on c.id"
+            if trigger in sql and not attempts:
+                with closing(sqlite3.connect(store.path, timeout=0)) as writer, writer:
+                    writer.row_factory = sqlite3.Row
+                    if change == "capture":
+                        capture(store, connection=writer)
+                        store._upsert_site(writer, "New Site", "https://new-report.example", "Client")
+                    elif change in ("reassign", "unassign"):
+                        capture(store, failing=True, connection=writer)
+                        writer.execute("update sites set client=?", ("Other Client" if change == "reassign" else "",))
+                    else:
+                        writer.execute("delete from care_checks")
+                        writer.execute("delete from snapshots")
+                        writer.execute("delete from sites")
+                attempts.append("committed")
+            return super().execute(sql, *args, **kwargs)
+
+    def connect():
+        con = sqlite3.connect(store.path, factory=ActionChangingConnection, check_same_thread=False)
+        con.row_factory = sqlite3.Row
+
+        def authorize(action, *_args):
+            assert action not in (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE)
+            return sqlite3.SQLITE_OK
+
+        con.set_authorizer(authorize)
+        readers.append(con)
+        return con
+
+    monkeypatch.setattr(store, "_connect", connect)
+    original_actions = main._current_actions
+
+    def actions_after_reader_closes(*args):
+        for reader in readers:
+            with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+                reader.execute("select 1")
+        return original_actions(*args)
+
+    monkeypatch.setattr(main, "_current_actions", actions_after_reader_closes)
+    params = {"client": "  Client  "} if scoped else {}
+    response = client.get("/api/actions", params=params)
+    assert response.status_code == 200
+    assert attempts == ["committed"], "An action reader must not block a concurrent WAL writer."
+    payload = response.json()
+    assert payload["client"] == ("Client" if scoped else None)
+    assert payload["generated_at"] == "2026-12-05T05:00:00+00:00"
+    assert payload["tracked_site_count"] == payload["current_snapshot_count"] == 1
+    assert payload["stale_snapshot_count"] == payload["missing_snapshot_count"] == 0
+    assert payload["current_care_check_count"] == payload["current_evidence_count"] == int(change != "capture")
+    assert payload["care_check_gap_count"] == payload["monitoring_gap_count"] == int(change == "capture")
+    assert payload["paired_coverage_percent"] == (0 if change == "capture" else 100)
+    assert payload["status"] == ("yellow" if change == "capture" else "green")
+    assert payload["action_count"] == 0
+    assert payload["actions"] == []
+    assert len(readers) == 1, "Action scope, coverage, and alerts must share one reader."
+
+    # A later request sees the committed capture or registry change, not a
+    # retained old snapshot, mixed client identity, or negative gap count.
+    current = client.get("/api/actions", params=params)
+    if scoped and change != "capture":
+        assert current.status_code == 404
+        assert current.json() == {"detail": "No tracked sites found for client 'Client'."}
+    else:
+        assert current.status_code == 200
+        latest = current.json()
+        if change == "capture":
+            assert latest["tracked_site_count"] == 2
+            assert latest["current_evidence_count"] == latest["monitoring_gap_count"] == 1
+            assert latest["paired_coverage_percent"] == 50
+            assert latest["status"] == "yellow"
+            assert latest["actions"] == []
+        elif change == "remove":
+            assert latest["tracked_site_count"] == latest["current_evidence_count"] == latest["monitoring_gap_count"] == 0
+            assert latest["paired_coverage_percent"] == 0
+            assert latest["status"] == "yellow"
+            assert latest["actions"] == []
+        else:
+            assert latest["tracked_site_count"] == latest["current_evidence_count"] == 1
+            assert latest["monitoring_gap_count"] == latest["care_check_gap_count"] == 0
+            assert latest["paired_coverage_percent"] == 100
+            assert latest["status"] == "red"
+            assert latest["action_count"] == len(latest["actions"]) == 1
+            assert latest["actions"][0]["client"] == ("Other Client" if change == "reassign" else "Unassigned")
+            assert latest["actions"][0]["severity"] == "critical"

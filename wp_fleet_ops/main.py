@@ -1514,12 +1514,13 @@ def _current_actions(
 
 @app.get("/api/actions")
 def api_actions(client: str | None = None):
-    """Return paired-evidence alerts, optionally scoped to one client account."""
+    """Return paired-evidence alerts from one consistent inventory snapshot."""
     now = datetime.now(timezone.utc)
     normalized_client = _normalize_client_filter(client)
+    registry, latest_snapshots, latest_care_checks = store.report_evidence()
     tracked_sites = [
         site
-        for site in store.list_sites()
+        for site in registry
         if normalized_client is None
         or (site.get("client") or "Unassigned") == normalized_client
     ]
@@ -1531,12 +1532,12 @@ def api_actions(client: str | None = None):
     tracked_urls = {site["url"] for site in tracked_sites}
     dashboard_rows = [
         row
-        for row in store.latest_dashboard()
+        for row in latest_snapshots
         if normalized_client is None or row["url"] in tracked_urls
     ]
     care_checks = [
         check
-        for check in store.latest_care_checks()
+        for check in latest_care_checks
         if normalized_client is None or check["url"] in tracked_urls
     ]
     current_snapshot_rows = _current_snapshot_rows(dashboard_rows, now)

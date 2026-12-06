@@ -786,8 +786,9 @@ def test_actions_order_equal_priority_same_named_sites_by_url(tmp_path, monkeypa
         ).status_code == 303
 
     import wp_fleet_ops.main as main
-    reverse_rows = sorted(main.store.latest_dashboard(), key=lambda row: row["url"], reverse=True)
-    monkeypatch.setattr(main.store, "latest_dashboard", lambda: reverse_rows)
+    registry, snapshots, care_checks = main.store.report_evidence()
+    reverse_rows = sorted(snapshots, key=lambda row: row["url"], reverse=True)
+    monkeypatch.setattr(main.store, "report_evidence", lambda: (registry, reverse_rows, care_checks))
 
     actions = client.get("/api/actions").json()["actions"]
     assert [action["url"] for action in actions] == [
