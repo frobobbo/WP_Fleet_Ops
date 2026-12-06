@@ -607,9 +607,10 @@ def api_sites(client: str | None = None):
     """Return latest paired-evidence status, optionally scoped to one client."""
     now = datetime.now(timezone.utc)
     normalized_client = _normalize_client_filter(client)
+    registered_sites, latest_fleet_rows, latest_care_checks = store.report_evidence()
     tracked_sites = [
         site
-        for site in store.list_sites()
+        for site in registered_sites
         if normalized_client is None
         or (site.get("client") or "Unassigned") == normalized_client
     ]
@@ -624,11 +625,11 @@ def api_sites(client: str | None = None):
     tracked_urls = {site["url"] for site in tracked_sites}
     care_checks_by_url = {
         check["url"]: check
-        for check in store.latest_care_checks()
+        for check in latest_care_checks
         if normalized_client is None or check["url"] in tracked_urls
     }
     sites = []
-    for row in store.latest_dashboard():
+    for row in latest_fleet_rows:
         if normalized_client is not None and row["url"] not in tracked_urls:
             continue
         freshness, age_hours = _snapshot_freshness(
@@ -701,9 +702,10 @@ def api_site_directory(client: str | None = None):
     """Return tracked sites, optionally scoped to one client account."""
     now = datetime.now(timezone.utc)
     normalized_client = _normalize_client_filter(client)
+    registered_sites, latest_fleet_rows, latest_care_checks = store.report_evidence()
     tracked_sites = [
         site
-        for site in store.list_sites()
+        for site in registered_sites
         if normalized_client is None
         or (site.get("client") or "Unassigned") == normalized_client
     ]
@@ -715,8 +717,8 @@ def api_site_directory(client: str | None = None):
                 "client": normalized_client,
             },
         )
-    latest_by_url = {row["url"]: row for row in store.latest_dashboard()}
-    care_checks_by_url = {row["url"]: row for row in store.latest_care_checks()}
+    latest_by_url = {row["url"]: row for row in latest_fleet_rows}
+    care_checks_by_url = {row["url"]: row for row in latest_care_checks}
     sites = []
     for site in tracked_sites:
         latest = latest_by_url.get(site["url"])

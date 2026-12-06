@@ -230,7 +230,7 @@ def test_snapshot_lock_contention_is_retryable_and_recovers_atomically(tmp_path,
     }
 
 
-@pytest.mark.parametrize("path", ["/", "/report", "/api/report", "/api/sites"])
+@pytest.mark.parametrize("path", ["/", "/report", "/api/report", "/api/sites", "/api/site-directory"])
 @pytest.mark.parametrize(
     "error_code",
     [sqlite3.SQLITE_BUSY, sqlite3.SQLITE_BUSY_SNAPSHOT, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_LOCKED_SHAREDCACHE],
@@ -245,7 +245,7 @@ def test_read_lock_errors_use_codes_not_database_error_text(tmp_path, monkeypatc
     def blocked_read():
         raise error
 
-    # Inject at the shared connection boundary: reports now read all three
+    # Inject at the shared connection boundary: these endpoints read all three
     # inventories through report_evidence(), not separate dashboard reads.
     monkeypatch.setattr(main.store, "_connect", blocked_read)
     response = client.get(path)
@@ -256,7 +256,8 @@ def test_read_lock_errors_use_codes_not_database_error_text(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("error_code", [sqlite3.SQLITE_ERROR, sqlite3.SQLITE_READONLY, None])
-def test_other_operational_errors_are_not_reported_as_retryable(tmp_path, monkeypatch, error_code):
+@pytest.mark.parametrize("path", ["/api/sites", "/api/site-directory"])
+def test_other_operational_errors_are_not_reported_as_retryable(tmp_path, monkeypatch, error_code, path):
     client = make_test_client(tmp_path)
     import wp_fleet_ops.main as main
 
@@ -267,9 +268,9 @@ def test_other_operational_errors_are_not_reported_as_retryable(tmp_path, monkey
     def broken_read():
         raise error
 
-    monkeypatch.setattr(main.store, "latest_dashboard", broken_read)
+    monkeypatch.setattr(main.store, "_connect", broken_read)
     with pytest.raises(sqlite3.OperationalError) as raised:
-        client.get("/api/sites")
+        client.get(path)
     assert raised.value is error
 
 

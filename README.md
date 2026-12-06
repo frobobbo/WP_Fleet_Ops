@@ -213,6 +213,9 @@ reader for both full-fleet and client-scoped rollups, keeping its site counts,
 paired coverage, and health decisions on the same database state.
 `/api/monitoring-coverage` uses that reader too, keeping its source ages, paired
 coverage counts, and minimum capture guidance on the same registry and evidence.
+The `/api/sites` and `/api/site-directory` inventories also share that reader,
+keeping site identity, account scope, paired health, and directory gap counts
+consistent when observations or registrations change during a request.
 A concurrent capture, account change, or site removal cannot split those reads
 across different database states. The WAL reader does not reserve the writer
 lock and closes before calculating results, generating reports, or rendering

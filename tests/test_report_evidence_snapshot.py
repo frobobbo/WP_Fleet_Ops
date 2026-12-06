@@ -1,4 +1,4 @@
-"""Dashboard, summaries, coverage, and reports must not split evidence updates."""
+"""Dashboard, inventories, summaries, coverage, and reports must not split evidence updates."""
 from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -429,3 +429,86 @@ def test_monitoring_coverage_uses_one_database_snapshot(summary_app, monkeypatch
             assert latest["status"] == "yellow"
             assert latest["tracked_site_count"] == latest["combined_coverage_percent"] == 0
             assert latest["sites"] == []
+
+
+@pytest.mark.parametrize("endpoint", ["/api/sites", "/api/site-directory"])
+@pytest.mark.parametrize("scoped", [False, True])
+@pytest.mark.parametrize("phase", ["before-fleet", "before-care"])
+@pytest.mark.parametrize("change", ["capture", "reassign", "remove"])
+def test_site_inventories_use_one_database_snapshot(summary_app, monkeypatch, endpoint, scoped, phase, change):
+    main, client = summary_app
+    store = main.store
+    attempts, readers = [], []
+
+    class InventoryChangingConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            trigger = "join snapshots sn on sn.id" if phase == "before-fleet" else "join care_checks c on c.id"
+            if trigger in sql and not attempts:
+                with closing(sqlite3.connect(store.path, timeout=0)) as writer, writer:
+                    writer.row_factory = sqlite3.Row
+                    if change == "capture":
+                        capture(store, failing=True, connection=writer)
+                        store._upsert_site(writer, "New Site", "https://new-report.example", "Client")
+                    elif change == "reassign":
+                        capture(store, failing=True, connection=writer)
+                        writer.execute("update sites set client='Other Client'")
+                    else:
+                        writer.execute("delete from care_checks")
+                        writer.execute("delete from snapshots")
+                        writer.execute("delete from sites")
+                attempts.append("committed")
+            return super().execute(sql, *args, **kwargs)
+
+    def connect():
+        con = sqlite3.connect(store.path, factory=InventoryChangingConnection, check_same_thread=False)
+        con.row_factory = sqlite3.Row
+        readers.append(con)
+        return con
+
+    monkeypatch.setattr(store, "_connect", connect)
+    params = {"client": "  Client  "} if scoped else {}
+    response = client.get(endpoint, params=params)
+    assert response.status_code == 200
+    assert attempts == ["committed"], "Inventory reads must not block the concurrent WAL writer."
+    payload = response.json()
+    assert payload["client"] == ("Client" if scoped else None)
+    assert payload["generated_at"] == "2026-12-05T05:00:00+00:00"
+    assert payload["site_count"] == 1
+    row = payload["sites"][0]
+    assert row["url"] == "https://report-snapshot.example"
+    assert row["client"] == "Client"
+    assert row["status"] == "green", "A new failed capture must not be mixed with old healthy evidence."
+    assert row["evidence_status"] == "current"
+    assert row["snapshot_freshness"] == row["care_check_freshness"] == "current"
+    if endpoint == "/api/site-directory":
+        assert payload["current_evidence_count"] == 1
+        assert payload["monitoring_gap_count"] == 0
+        assert row["recommended_action"] == "Continue normal monitoring cadence."
+    else:
+        assert row["critical_alerts"] == 0
+        assert row["alerts"] == []
+    assert len(readers) == 1, "The registry and paired site evidence must share one reader."
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        readers[0].execute("select 1")
+
+    # A subsequent request must see the new registry and evidence together.
+    current = client.get(endpoint, params=params)
+    if scoped and change != "capture":
+        assert current.status_code == 404
+        assert current.json() == {
+            "detail": "No tracked sites found for client 'Client'.", "client": "Client",
+        }
+    else:
+        assert current.status_code == 200
+        latest = current.json()
+        if change == "remove":
+            assert latest["site_count"] == 0
+            assert latest["sites"] == []
+        else:
+            observed = next(site for site in latest["sites"] if site["url"] == "https://report-snapshot.example")
+            assert observed["status"] == "red"
+            assert observed["client"] == ("Other Client" if change == "reassign" else "Client")
+            expected_count = 2 if change == "capture" and endpoint == "/api/site-directory" else 1
+            assert latest["site_count"] == expected_count
+            if endpoint == "/api/site-directory":
+                assert latest["monitoring_gap_count"] == int(change == "capture")
