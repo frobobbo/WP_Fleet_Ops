@@ -713,3 +713,101 @@ def test_operator_queue_uses_one_database_snapshot(summary_app, monkeypatch, sco
             assert latest[rows_key][0]["watch_status" if is_watchlist else "severity"] == "critical"
             if is_watchlist:
                 assert latest["critical_watch_count"] == 1
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+@pytest.mark.parametrize("phase", ["before-fleet", "before-care"])
+@pytest.mark.parametrize("change", ["capture", "reassign", "unassign", "remove"])
+def test_availability_uses_one_database_snapshot(summary_app, monkeypatch, scoped, phase, change):
+    main, client = summary_app
+    store = main.store
+    attempts, readers = [], []
+
+    class AvailabilityChangingConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            trigger = "join snapshots sn on sn.id" if phase == "before-fleet" else "join care_checks c on c.id"
+            if trigger in sql and not attempts:
+                with closing(sqlite3.connect(store.path, timeout=0)) as writer, writer:
+                    writer.row_factory = sqlite3.Row
+                    if change == "capture":
+                        capture(store, failing=True, connection=writer)
+                        store._upsert_site(writer, "New Site", "https://new-report.example", "Client")
+                    elif change in ("reassign", "unassign"):
+                        capture(store, failing=True, connection=writer)
+                        writer.execute("update sites set client=?", ("Other Client" if change == "reassign" else "",))
+                    else:
+                        writer.execute("delete from care_checks")
+                        writer.execute("delete from snapshots")
+                        writer.execute("delete from sites")
+                attempts.append("committed")
+            return super().execute(sql, *args, **kwargs)
+
+    def connect():
+        con = sqlite3.connect(store.path, factory=AvailabilityChangingConnection, check_same_thread=False)
+        con.row_factory = sqlite3.Row
+
+        def authorize(action, *_args):
+            assert action not in (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE)
+            return sqlite3.SQLITE_OK
+
+        con.set_authorizer(authorize)
+        readers.append(con)
+        return con
+
+    monkeypatch.setattr(store, "_connect", connect)
+    original_action = main._availability_recommended_action
+
+    def action_after_reader_closes(*args):
+        for reader in readers:
+            with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+                reader.execute("select 1")
+        return original_action(*args)
+
+    monkeypatch.setattr(main, "_availability_recommended_action", action_after_reader_closes)
+    params = {"client": "  Client  "} if scoped else {}
+    response = client.get("/api/availability", params=params)
+    assert response.status_code == 200
+    assert attempts == ["committed"], "Availability reads must not block the concurrent WAL writer."
+    payload = response.json()
+    assert payload["client"] == ("Client" if scoped else None)
+    assert payload["generated_at"] == "2026-12-05T05:00:00+00:00"
+    assert payload["status"] == "green", "New evidence must not be paired with the old registry or fleet read."
+    assert payload["site_count"] == payload["available_count"] == payload["current_evidence_count"] == 1
+    assert payload["current_snapshot_count"] == payload["current_care_check_count"] == 1
+    assert payload["down_count"] == payload["unknown_count"] == payload["monitoring_gap_count"] == 0
+    assert payload["snapshot_gap_count"] == payload["care_check_gap_count"] == 0
+    assert payload["availability_evidence_percent"] == 100
+    row = payload["sites"][0]
+    assert row["client"] == "Client"
+    assert row["availability_status"] == "available"
+    assert row["reachable"] is True
+    assert row["current_http_status"] == row["last_observed_http_status"] == 200
+    assert row["evidence_status"] == "current"
+    assert len(readers) == 1, "Availability scope, reachability, and coverage must share one reader."
+
+    current = client.get("/api/availability", params=params)
+    if scoped and change != "capture":
+        assert current.status_code == 404
+        assert current.json() == {
+            "detail": "No tracked sites found for client 'Client'.", "client": "Client",
+        }
+    else:
+        assert current.status_code == 200
+        latest = current.json()
+        if change == "remove":
+            assert latest["status"] == "yellow"
+            assert latest["site_count"] == latest["current_evidence_count"] == 0
+            assert latest["availability_evidence_percent"] == 0
+            assert latest["sites"] == []
+        else:
+            assert latest["status"] == "red"
+            assert latest["down_count"] == latest["current_evidence_count"] == 1
+            assert latest["site_count"] == (2 if change == "capture" else 1)
+            assert latest["monitoring_gap_count"] == latest["unknown_count"] == int(change == "capture")
+            assert latest["availability_evidence_percent"] == (50 if change == "capture" else 100)
+            observed = next(site for site in latest["sites"] if site["url"] == "https://report-snapshot.example")
+            expected_client = {"capture": "Client", "reassign": "Other Client", "unassign": "Unassigned"}[change]
+            assert observed["client"] == expected_client
+            assert observed["availability_status"] == "down"
+            assert observed["reachable"] is False
+            assert observed["current_http_status"] == 503

@@ -225,6 +225,9 @@ an older fleet read, and account changes cannot mislabel queued work.
 `/api/site-watchlist` also shares that reader for account scope, coverage counts,
 paired severity, and next actions, preventing a concurrent capture, reassignment,
 or removal from inventing attention sites or mixing account identities.
+`/api/availability` uses it for the registered site set, paired reachability, and
+coverage counts too, so a concurrent observation or account change cannot split
+availability decisions across different database states.
 A concurrent capture, account change, or site removal cannot split those reads
 across different database states. The WAL reader does not reserve the writer
 lock and closes before calculating results, generating reports, or rendering
