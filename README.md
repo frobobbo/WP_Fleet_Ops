@@ -222,6 +222,9 @@ coverage totals consistent during concurrent captures, reassignments, or removal
 `/api/actions` uses that same snapshot for account scope, paired coverage, and
 prioritized alerts, so a concurrent capture cannot mix new care evidence with
 an older fleet read, and account changes cannot mislabel queued work.
+`/api/site-watchlist` also shares that reader for account scope, coverage counts,
+paired severity, and next actions, preventing a concurrent capture, reassignment,
+or removal from inventing attention sites or mixing account identities.
 A concurrent capture, account change, or site removal cannot split those reads
 across different database states. The WAL reader does not reserve the writer
 lock and closes before calculating results, generating reports, or rendering

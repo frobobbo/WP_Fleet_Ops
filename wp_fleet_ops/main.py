@@ -1657,12 +1657,13 @@ def _site_watchlist_rows(
 
 @app.get("/api/site-watchlist")
 def api_site_watchlist(client: str | None = None):
-    """Return paired-evidence attention sites, optionally scoped by client."""
+    """Return paired-evidence attention sites from one inventory snapshot."""
     now = datetime.now(timezone.utc)
     normalized_client = _normalize_client_filter(client)
+    registry, latest_snapshots, latest_care_checks = store.report_evidence()
     tracked_sites = [
         site
-        for site in store.list_sites()
+        for site in registry
         if normalized_client is None
         or (site.get("client") or "Unassigned") == normalized_client
     ]
@@ -1674,12 +1675,12 @@ def api_site_watchlist(client: str | None = None):
     tracked_urls = {site["url"] for site in tracked_sites}
     dashboard_rows = [
         row
-        for row in store.latest_dashboard()
+        for row in latest_snapshots
         if normalized_client is None or row["url"] in tracked_urls
     ]
     care_checks = [
         check
-        for check in store.latest_care_checks()
+        for check in latest_care_checks
         if normalized_client is None or check["url"] in tracked_urls
     ]
     current_snapshot_rows = _current_snapshot_rows(dashboard_rows, now)

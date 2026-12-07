@@ -1,4 +1,4 @@
-"""Dashboard, inventories, client rollups, coverage, and reports must not split evidence updates."""
+"""Dashboards, inventories, operator queues, and reports must not split evidence updates."""
 from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -606,9 +606,14 @@ def test_client_rollups_use_one_database_snapshot(summary_app, monkeypatch, phas
 @pytest.mark.parametrize("scoped", [False, True])
 @pytest.mark.parametrize("phase", ["before-fleet", "before-care"])
 @pytest.mark.parametrize("change", ["capture", "reassign", "unassign", "remove"])
-def test_action_queue_uses_one_database_snapshot(summary_app, monkeypatch, scoped, phase, change):
+@pytest.mark.parametrize("endpoint", ["/api/actions", "/api/site-watchlist"])
+def test_operator_queue_uses_one_database_snapshot(summary_app, monkeypatch, scoped, phase, change, endpoint):
     main, client = summary_app
     store = main.store
+    is_watchlist = endpoint == "/api/site-watchlist"
+    rows_key = "sites" if is_watchlist else "actions"
+    count_key = "watchlist_count" if is_watchlist else "action_count"
+    builder_name = "_site_watchlist_rows" if is_watchlist else "_current_actions"
     if change == "capture":
         # A failing fleet snapshot must not acquire current paired evidence from
         # a later healthy capture, creating an incident that never existed.
@@ -649,19 +654,19 @@ def test_action_queue_uses_one_database_snapshot(summary_app, monkeypatch, scope
         return con
 
     monkeypatch.setattr(store, "_connect", connect)
-    original_actions = main._current_actions
+    original_builder = getattr(main, builder_name)
 
-    def actions_after_reader_closes(*args):
+    def queue_after_reader_closes(*args):
         for reader in readers:
             with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
                 reader.execute("select 1")
-        return original_actions(*args)
+        return original_builder(*args)
 
-    monkeypatch.setattr(main, "_current_actions", actions_after_reader_closes)
+    monkeypatch.setattr(main, builder_name, queue_after_reader_closes)
     params = {"client": "  Client  "} if scoped else {}
-    response = client.get("/api/actions", params=params)
+    response = client.get(endpoint, params=params)
     assert response.status_code == 200
-    assert attempts == ["committed"], "An action reader must not block a concurrent WAL writer."
+    assert attempts == ["committed"], "An operator queue reader must not block a concurrent WAL writer."
     payload = response.json()
     assert payload["client"] == ("Client" if scoped else None)
     assert payload["generated_at"] == "2026-12-05T05:00:00+00:00"
@@ -671,13 +676,16 @@ def test_action_queue_uses_one_database_snapshot(summary_app, monkeypatch, scope
     assert payload["care_check_gap_count"] == payload["monitoring_gap_count"] == int(change == "capture")
     assert payload["paired_coverage_percent"] == (0 if change == "capture" else 100)
     assert payload["status"] == ("yellow" if change == "capture" else "green")
-    assert payload["action_count"] == 0
-    assert payload["actions"] == []
-    assert len(readers) == 1, "Action scope, coverage, and alerts must share one reader."
+    assert payload[count_key] == 0
+    assert payload[rows_key] == []
+    if is_watchlist:
+        assert payload["site_count"] == 1
+        assert payload["snapshot_gap_count"] == payload["critical_watch_count"] == 0
+    assert len(readers) == 1, "Queue scope, coverage, and alerts must share one reader."
 
     # A later request sees the committed capture or registry change, not a
     # retained old snapshot, mixed client identity, or negative gap count.
-    current = client.get("/api/actions", params=params)
+    current = client.get(endpoint, params=params)
     if scoped and change != "capture":
         assert current.status_code == 404
         assert current.json() == {"detail": "No tracked sites found for client 'Client'."}
@@ -689,17 +697,19 @@ def test_action_queue_uses_one_database_snapshot(summary_app, monkeypatch, scope
             assert latest["current_evidence_count"] == latest["monitoring_gap_count"] == 1
             assert latest["paired_coverage_percent"] == 50
             assert latest["status"] == "yellow"
-            assert latest["actions"] == []
+            assert latest[rows_key] == []
         elif change == "remove":
             assert latest["tracked_site_count"] == latest["current_evidence_count"] == latest["monitoring_gap_count"] == 0
             assert latest["paired_coverage_percent"] == 0
             assert latest["status"] == "yellow"
-            assert latest["actions"] == []
+            assert latest[rows_key] == []
         else:
             assert latest["tracked_site_count"] == latest["current_evidence_count"] == 1
             assert latest["monitoring_gap_count"] == latest["care_check_gap_count"] == 0
             assert latest["paired_coverage_percent"] == 100
             assert latest["status"] == "red"
-            assert latest["action_count"] == len(latest["actions"]) == 1
-            assert latest["actions"][0]["client"] == ("Other Client" if change == "reassign" else "Unassigned")
-            assert latest["actions"][0]["severity"] == "critical"
+            assert latest[count_key] == len(latest[rows_key]) == 1
+            assert latest[rows_key][0]["client"] == ("Other Client" if change == "reassign" else "Unassigned")
+            assert latest[rows_key][0]["watch_status" if is_watchlist else "severity"] == "critical"
+            if is_watchlist:
+                assert latest["critical_watch_count"] == 1
