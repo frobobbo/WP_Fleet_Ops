@@ -914,3 +914,107 @@ def test_backups_uses_one_database_snapshot(summary_app, monkeypatch, scoped, ph
             assert observed["backup_age_hours"] == observed["last_observed_care_backup_age_hours"] == 120
             assert observed["last_observed_backup_age_hours"] == 96
             assert observed["recommended_action"] == "Run and verify an immediate backup."
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+@pytest.mark.parametrize("phase", ["before-fleet", "before-care"])
+@pytest.mark.parametrize("change", ["capture", "reassign", "unassign", "remove"])
+def test_certificates_use_one_database_snapshot(summary_app, monkeypatch, scoped, phase, change):
+    main, client = summary_app
+    store = main.store
+    attempts, readers = [], []
+
+    class CertificateChangingConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            trigger = "join snapshots sn on sn.id" if phase == "before-fleet" else "join care_checks c on c.id"
+            if trigger in sql and not attempts:
+                with closing(sqlite3.connect(store.path, timeout=0)) as writer, writer:
+                    writer.row_factory = sqlite3.Row
+                    if change == "remove":
+                        writer.execute("delete from care_checks")
+                        writer.execute("delete from snapshots")
+                        writer.execute("delete from sites")
+                    else:
+                        capture(store, connection=writer)
+                        writer.execute("update snapshots set ssl_days=6 where id=(select max(id) from snapshots)")
+                        writer.execute("update care_checks set ssl_days_remaining=3 where id=(select max(id) from care_checks)")
+                        if change == "capture":
+                            store._upsert_site(writer, "New Site", "https://new-report.example", "Client")
+                        else:
+                            writer.execute("update sites set client=?", ("Other Client" if change == "reassign" else "",))
+                attempts.append("committed")
+            return super().execute(sql, *args, **kwargs)
+
+    def connect():
+        con = sqlite3.connect(store.path, factory=CertificateChangingConnection, check_same_thread=False)
+        con.row_factory = sqlite3.Row
+
+        def authorize(action, *_args):
+            assert action not in (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE)
+            return sqlite3.SQLITE_OK
+
+        con.set_authorizer(authorize)
+        readers.append(con)
+        return con
+
+    monkeypatch.setattr(store, "_connect", connect)
+    original_action = main._certificate_evidence_recommended_action
+
+    def action_after_reader_closes(*args):
+        for reader in readers:
+            with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+                reader.execute("select 1")
+        return original_action(*args)
+
+    monkeypatch.setattr(main, "_certificate_evidence_recommended_action", action_after_reader_closes)
+    params = {"client": "  Client  "} if scoped else {}
+    response = client.get("/api/certificates", params=params)
+    assert response.status_code == 200
+    assert attempts == ["committed"], "Certificate reads must not block the concurrent WAL writer."
+    payload = response.json()
+    assert payload["client"] == ("Client" if scoped else None)
+    assert payload["generated_at"] == "2026-12-05T05:00:00+00:00"
+    assert payload["status"] == "green", "A concurrent capture must not change the in-progress certificate inventory."
+    assert payload["site_count"] == payload["healthy_count"] == payload["current_evidence_count"] == 1
+    assert payload["current_snapshot_count"] == payload["current_care_check_count"] == 1
+    assert payload["warning_count"] == payload["critical_count"] == payload["unknown_count"] == 0
+    assert payload["snapshot_gap_count"] == payload["care_check_gap_count"] == payload["monitoring_gap_count"] == 0
+    assert payload["certificate_evidence_percent"] == 100
+    assert payload["minimum_ssl_days"] == 90
+    row = payload["sites"][0]
+    assert row["client"] == "Client"
+    assert row["certificate_status"] == "healthy"
+    assert row["ssl_days_remaining"] == row["last_observed_ssl_days_remaining"] == row["last_observed_care_ssl_days_remaining"] == 90
+    assert row["evidence_status"] == "current"
+    assert row["recommended_action"] == "Continue normal certificate monitoring."
+    assert len(readers) == 1, "Certificate scope, paired lifetimes, and coverage must share one reader."
+
+    current = client.get("/api/certificates", params=params)
+    if scoped and change != "capture":
+        assert current.status_code == 404
+        assert current.json() == {
+            "detail": "No tracked sites found for client 'Client'.", "client": "Client",
+        }
+    else:
+        assert current.status_code == 200
+        latest = current.json()
+        if change == "remove":
+            assert latest["status"] == "yellow"
+            assert latest["site_count"] == latest["current_evidence_count"] == 0
+            assert latest["certificate_evidence_percent"] == 0
+            assert latest["minimum_ssl_days"] is None
+            assert latest["sites"] == []
+        else:
+            assert latest["status"] == "red"
+            assert latest["critical_count"] == latest["current_evidence_count"] == 1
+            assert latest["site_count"] == (2 if change == "capture" else 1)
+            assert latest["monitoring_gap_count"] == latest["unknown_count"] == int(change == "capture")
+            assert latest["certificate_evidence_percent"] == (50 if change == "capture" else 100)
+            assert latest["minimum_ssl_days"] == 3
+            observed = next(site for site in latest["sites"] if site["url"] == "https://report-snapshot.example")
+            expected_client = {"capture": "Client", "reassign": "Other Client", "unassign": "Unassigned"}[change]
+            assert observed["client"] == expected_client
+            assert observed["certificate_status"] == "critical"
+            assert observed["ssl_days_remaining"] == observed["last_observed_care_ssl_days_remaining"] == 3
+            assert observed["last_observed_ssl_days_remaining"] == 6
+            assert observed["recommended_action"] == "Renew or replace the TLS certificate immediately."
