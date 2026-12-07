@@ -811,3 +811,106 @@ def test_availability_uses_one_database_snapshot(summary_app, monkeypatch, scope
             assert observed["availability_status"] == "down"
             assert observed["reachable"] is False
             assert observed["current_http_status"] == 503
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+@pytest.mark.parametrize("phase", ["before-fleet", "before-care"])
+@pytest.mark.parametrize("change", ["capture", "reassign", "unassign", "remove"])
+def test_backups_uses_one_database_snapshot(summary_app, monkeypatch, scoped, phase, change):
+    main, client = summary_app
+    store = main.store
+    attempts, readers = [], []
+
+    class BackupChangingConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            trigger = "join snapshots sn on sn.id" if phase == "before-fleet" else "join care_checks c on c.id"
+            if trigger in sql and not attempts:
+                with closing(sqlite3.connect(store.path, timeout=0)) as writer, writer:
+                    writer.row_factory = sqlite3.Row
+                    if change == "remove":
+                        writer.execute("delete from care_checks")
+                        writer.execute("delete from snapshots")
+                        writer.execute("delete from sites")
+                    else:
+                        capture(store, connection=writer)
+                        writer.execute("update snapshots set backup_age_hours=96 where id=(select max(id) from snapshots)")
+                        writer.execute("update care_checks set backup_age_hours=120 where id=(select max(id) from care_checks)")
+                        if change == "capture":
+                            store._upsert_site(writer, "New Site", "https://new-report.example", "Client")
+                        else:
+                            writer.execute("update sites set client=?", ("Other Client" if change == "reassign" else "",))
+                attempts.append("committed")
+            return super().execute(sql, *args, **kwargs)
+
+    def connect():
+        con = sqlite3.connect(store.path, factory=BackupChangingConnection, check_same_thread=False)
+        con.row_factory = sqlite3.Row
+
+        def authorize(action, *_args):
+            assert action not in (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE)
+            return sqlite3.SQLITE_OK
+
+        con.set_authorizer(authorize)
+        readers.append(con)
+        return con
+
+    monkeypatch.setattr(store, "_connect", connect)
+    original_action = main._backup_evidence_recommended_action
+
+    def action_after_reader_closes(*args):
+        for reader in readers:
+            with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+                reader.execute("select 1")
+        return original_action(*args)
+
+    monkeypatch.setattr(main, "_backup_evidence_recommended_action", action_after_reader_closes)
+    params = {"client": "  Client  "} if scoped else {}
+    response = client.get("/api/backups", params=params)
+    assert response.status_code == 200
+    assert attempts == ["committed"], "Backup reads must not block the concurrent WAL writer."
+    payload = response.json()
+    assert payload["client"] == ("Client" if scoped else None)
+    assert payload["generated_at"] == "2026-12-05T05:00:00+00:00"
+    assert payload["status"] == "green", "A concurrent capture must not change the in-progress backup inventory."
+    assert payload["site_count"] == payload["fresh_count"] == payload["current_evidence_count"] == 1
+    assert payload["current_snapshot_count"] == payload["current_care_check_count"] == 1
+    assert payload["warning_count"] == payload["critical_count"] == payload["unknown_count"] == 0
+    assert payload["snapshot_gap_count"] == payload["care_check_gap_count"] == payload["monitoring_gap_count"] == 0
+    assert payload["backup_evidence_percent"] == 100
+    assert payload["oldest_backup_age_hours"] == 12
+    row = payload["sites"][0]
+    assert row["client"] == "Client"
+    assert row["backup_status"] == "fresh"
+    assert row["backup_age_hours"] == row["last_observed_backup_age_hours"] == row["last_observed_care_backup_age_hours"] == 12
+    assert row["evidence_status"] == "current"
+    assert row["recommended_action"] == "Continue normal backup monitoring."
+    assert len(readers) == 1, "Backup scope, paired ages, and coverage must share one reader."
+
+    current = client.get("/api/backups", params=params)
+    if scoped and change != "capture":
+        assert current.status_code == 404
+        assert current.json() == {
+            "detail": "No tracked sites found for client 'Client'.", "client": "Client",
+        }
+    else:
+        assert current.status_code == 200
+        latest = current.json()
+        if change == "remove":
+            assert latest["status"] == "yellow"
+            assert latest["site_count"] == latest["current_evidence_count"] == 0
+            assert latest["backup_evidence_percent"] == 0
+            assert latest["sites"] == []
+        else:
+            assert latest["status"] == "red"
+            assert latest["critical_count"] == latest["current_evidence_count"] == 1
+            assert latest["site_count"] == (2 if change == "capture" else 1)
+            assert latest["monitoring_gap_count"] == latest["unknown_count"] == int(change == "capture")
+            assert latest["backup_evidence_percent"] == (50 if change == "capture" else 100)
+            assert latest["oldest_backup_age_hours"] == 120
+            observed = next(site for site in latest["sites"] if site["url"] == "https://report-snapshot.example")
+            expected_client = {"capture": "Client", "reassign": "Other Client", "unassign": "Unassigned"}[change]
+            assert observed["client"] == expected_client
+            assert observed["backup_status"] == "critical"
+            assert observed["backup_age_hours"] == observed["last_observed_care_backup_age_hours"] == 120
+            assert observed["last_observed_backup_age_hours"] == 96
+            assert observed["recommended_action"] == "Run and verify an immediate backup."

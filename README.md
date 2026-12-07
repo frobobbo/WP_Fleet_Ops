@@ -228,6 +228,9 @@ or removal from inventing attention sites or mixing account identities.
 `/api/availability` uses it for the registered site set, paired reachability, and
 coverage counts too, so a concurrent observation or account change cannot split
 availability decisions across different database states.
+`/api/backups` also shares that snapshot for account membership, paired backup
+ages, status, next actions, and coverage totals, preventing concurrent captures,
+reassignments, or removals from mixing different inventory states.
 A concurrent capture, account change, or site removal cannot split those reads
 across different database states. The WAL reader does not reserve the writer
 lock and closes before calculating results, generating reports, or rendering
