@@ -240,6 +240,9 @@ captures, reassignments, or removals from mixing update inventory states.
 `/api/performance` uses the same reader for account membership, paired response
 times, status, tuning guidance, and coverage totals, so concurrent captures,
 reassignments, or removals cannot mix performance inventory states.
+`/api/security` also shares that snapshot for account membership, header evidence,
+remediation guidance, and paired coverage totals, preventing concurrent captures,
+reassignments, or removals from mixing security inventory states.
 A concurrent capture, account change, or site removal cannot split those reads
 across different database states. The WAL reader does not reserve the writer
 lock and closes before calculating results, generating reports, or rendering

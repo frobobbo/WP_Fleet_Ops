@@ -2795,9 +2795,10 @@ def api_security(client: str | None = None):
     """Return paired-evidence security status, optionally scoped to one client."""
     now = datetime.now(timezone.utc)
     normalized_client = _normalize_client_filter(client)
+    registered_sites, fleet_rows, care_checks = store.report_evidence()
     tracked_sites = [
         site
-        for site in store.list_sites()
+        for site in registered_sites
         if normalized_client is None
         or (site.get("client") or "Unassigned") == normalized_client
     ]
@@ -2809,10 +2810,8 @@ def api_security(client: str | None = None):
                 "client": normalized_client,
             },
         )
-    latest_by_url = {row["url"]: row for row in store.latest_dashboard()}
-    care_checks_by_url = {
-        check["url"]: check for check in store.latest_care_checks()
-    }
+    latest_by_url = {row["url"]: row for row in fleet_rows}
+    care_checks_by_url = {check["url"]: check for check in care_checks}
     sites = []
     for site in tracked_sites:
         row = latest_by_url.get(site["url"])
