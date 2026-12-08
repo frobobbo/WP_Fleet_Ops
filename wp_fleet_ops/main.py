@@ -1268,12 +1268,13 @@ def _sla_evidence_recommended_action(
 
 @app.get("/api/sla-breaches")
 def api_sla_breaches(client: str | None = None):
-    """Return current SLA breaches, optionally scoped to one client account."""
+    """Return SLA breaches from one consistent registry/evidence snapshot."""
     now = datetime.now(timezone.utc)
     normalized_client = _normalize_client_filter(client)
+    registry, latest_snapshots, latest_care_checks = store.report_evidence()
     tracked_sites = [
         site
-        for site in store.list_sites()
+        for site in registry
         if normalized_client is None
         or (site.get("client") or "Unassigned") == normalized_client
     ]
@@ -1285,12 +1286,12 @@ def api_sla_breaches(client: str | None = None):
     tracked_urls = {site["url"] for site in tracked_sites}
     latest_by_url = {
         row["url"]: row
-        for row in store.latest_dashboard()
+        for row in latest_snapshots
         if normalized_client is None or row["url"] in tracked_urls
     }
     care_checks_by_url = {
         check["url"]: check
-        for check in store.latest_care_checks()
+        for check in latest_care_checks
         if normalized_client is None or check["url"] in tracked_urls
     }
     severity_rank = {"critical": 0, "unknown": 1, "warning": 2, "info": 3}
