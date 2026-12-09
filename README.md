@@ -75,6 +75,12 @@ response without implying a short retry will fix corruption or a read-only volum
 Successful readiness and liveness responses do not include retry guidance, and
 the probes do not expose database error details or save observations.
 
+The backup-remediation feed at `/api/backup-remediation` reports an empty fleet
+as unverified (`yellow`, 0% backup evidence), not healthy. This also applies after
+the last site is removed. Counts and the client list remain empty rather than
+inventing backup failures or monitoring gaps; unknown account filters still
+return `404`. Populated-fleet priorities and evidence rules are unchanged.
+
 ### Dashboard observation forms
 
 Every care-check and fleet-snapshot field has a unique ID and a matching visible

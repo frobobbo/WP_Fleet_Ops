@@ -2529,7 +2529,10 @@ def api_backup_remediation(client: str | None = None):
     stale_site_count = sum(row["stale_site_count"] for row in clients)
     critical_site_count = sum(row["critical_site_count"] for row in clients)
     warning_site_count = sum(row["warning_site_count"] for row in clients)
-    status = "red" if critical_site_count else ("yellow" if warning_site_count or unknown_count else "green")
+    # An empty remediation queue cannot prove backup health without inventory.
+    status = "red" if critical_site_count else (
+        "yellow" if not site_count or warning_site_count or unknown_count else "green"
+    )
     return {
         "generated_at": now.isoformat(),
         "client": normalized_client,
@@ -2544,7 +2547,7 @@ def api_backup_remediation(client: str | None = None):
         "care_check_gap_count": site_count - current_care_check_count,
         "monitoring_gap_count": unknown_count,
         "unknown_count": unknown_count,
-        "backup_evidence_percent": round((current_evidence_count / site_count) * 100) if site_count else 100,
+        "backup_evidence_percent": round((current_evidence_count / site_count) * 100) if site_count else 0,
         "stale_site_count": stale_site_count,
         "critical_site_count": critical_site_count,
         "clients": clients,

@@ -6060,6 +6060,58 @@ def test_api_backup_remediation_filters_work_and_coverage_by_client_and_unassign
     ]
 
 
+@pytest.mark.parametrize("remove_last_site", [False, True], ids=["new-fleet", "last-site-removed"])
+def test_api_backup_remediation_empty_fleet_is_unverified(tmp_path, monkeypatch, remove_last_site):
+    client = make_test_client(tmp_path)
+    import wp_fleet_ops.main as main
+
+    def unexpected_probe(*args, **kwargs):
+        pytest.fail("Backup-remediation reads must not probe monitored sites.")
+
+    monkeypatch.setattr(main, "fetch_basic_site_check", unexpected_probe)
+    if remove_last_site:
+        url = "https://last-backup-remediation.example"
+        assert client.post(
+            "/snapshot",
+            data=valid_snapshot_payload(url=url, client="Recovery"),
+            follow_redirects=False,
+        ).status_code == 303
+        populated = client.get("/api/backup-remediation").json()
+        assert populated["status"] == "green"
+        assert populated["backup_evidence_percent"] == 100
+        assert populated["site_count"] == populated["current_evidence_count"] == 1
+        assert client.delete("/sites", params={"url": url}).json() == {
+            "deleted": True, "url": url,
+        }
+
+    before = main.store.health_counts()
+    assert before == {"sites": 0, "care_checks": 0, "fleet_snapshots": 0}
+    for _ in range(2):
+        response = client.get("/api/backup-remediation")
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["status"] == "yellow", "No tracked sites cannot prove backup health."
+        assert payload["backup_evidence_percent"] == 0
+        assert payload["client"] is None
+        assert payload["clients"] == []
+        for field in (
+            "client_count", "site_count", "current_snapshot_count", "current_care_check_count",
+            "current_evidence_count", "snapshot_gap_count", "care_check_gap_count",
+            "monitoring_gap_count", "unknown_count", "stale_site_count", "critical_site_count",
+        ):
+            assert payload[field] == 0, field
+
+    # Empty-fleet warnings must not turn unknown account filters into successful
+    # empty reports or create synthetic sites/observations during repeated reads.
+    for account in ("Recovery", "Unassigned"):
+        response = client.get("/api/backup-remediation", params={"client": account})
+        assert response.status_code == 404
+        assert response.json() == {
+            "detail": f"No tracked sites found for client '{account}'.", "client": account,
+        }
+    assert main.store.health_counts() == before
+
+
 def test_api_backup_remediation_rejects_unknown_client(tmp_path):
     client = make_test_client(tmp_path)
     client.post(
