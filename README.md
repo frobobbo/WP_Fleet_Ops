@@ -252,6 +252,9 @@ reassignments, or removals from mixing objective states.
 `/api/risk-register` uses the same reader for account membership, paired risk
 categories, affected-site identities, and coverage totals, so concurrent captures,
 reassignments, or removals cannot mix risk-register states.
+`/api/maintenance-windows` and `/api/maintenance-calendar` also share that snapshot
+for account scope, paired maintenance reasons, urgency, and coverage totals,
+preventing concurrent captures or registry changes from inventing or hiding work.
 A concurrent capture, account change, or site removal cannot split those reads
 across different database states. The WAL reader does not reserve the writer
 lock and closes before calculating results, generating reports, or rendering

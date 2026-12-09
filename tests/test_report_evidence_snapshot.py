@@ -1621,3 +1621,112 @@ def test_risk_register_uses_one_database_snapshot(summary_app, monkeypatch, scop
                 assert entry["highest_severity"] == "critical"
                 assert entry["sites"][0]["url"] == "https://report-snapshot.example"
                 assert entry["sites"][0]["client"] == expected_client
+
+
+@pytest.mark.parametrize("endpoint", ["/api/maintenance-windows", "/api/maintenance-calendar"])
+@pytest.mark.parametrize("scoped", [False, True])
+@pytest.mark.parametrize("phase", ["before-fleet", "before-care"])
+@pytest.mark.parametrize("change", ["capture", "reassign", "unassign", "remove"])
+def test_maintenance_planning_uses_one_database_snapshot(summary_app, monkeypatch, endpoint, scoped, phase, change):
+    main, client = summary_app
+    store = main.store
+    attempts, readers = [], []
+    is_calendar = endpoint == "/api/maintenance-calendar"
+
+    class MaintenanceChangingConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            trigger = "join snapshots sn on sn.id" if phase == "before-fleet" else "join care_checks c on c.id"
+            if trigger in sql and not attempts:
+                with closing(sqlite3.connect(store.path, timeout=0)) as writer, writer:
+                    writer.row_factory = sqlite3.Row
+                    if change == "remove":
+                        writer.execute("delete from care_checks")
+                        writer.execute("delete from snapshots")
+                        writer.execute("delete from sites")
+                    else:
+                        capture(store, failing=True, connection=writer)
+                        writer.execute("update snapshots set wp_updates=6 where id=(select max(id) from snapshots)")
+                        writer.execute("update care_checks set update_count=8 where id=(select max(id) from care_checks)")
+                        if change == "capture":
+                            store._upsert_site(writer, "New Site", "https://new-report.example", "Client")
+                        else:
+                            writer.execute("update sites set client=?", ("Other Client" if change == "reassign" else "",))
+                attempts.append("committed")
+            return super().execute(sql, *args, **kwargs)
+
+    def connect():
+        con = sqlite3.connect(store.path, factory=MaintenanceChangingConnection, check_same_thread=False)
+        con.row_factory = sqlite3.Row
+
+        def authorize(action, *_args):
+            assert action not in (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE)
+            return sqlite3.SQLITE_OK
+
+        con.set_authorizer(authorize)
+        readers.append(con)
+        return con
+
+    monkeypatch.setattr(store, "_connect", connect)
+    original_builder = main._current_maintenance_rows
+
+    def planning_after_reader_closes(*args, **kwargs):
+        for reader in readers:
+            with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+                reader.execute("select 1")
+        return original_builder(*args, **kwargs)
+
+    monkeypatch.setattr(main, "_current_maintenance_rows", planning_after_reader_closes)
+    params = {"client": "  Client  "} if scoped else {}
+    response = client.get(endpoint, params=params)
+    assert response.status_code == 200
+    assert attempts == ["committed"], "Maintenance reads must not block the concurrent WAL writer."
+    payload = response.json()
+    assert payload["client"] == ("Client" if scoped else None)
+    assert payload["generated_at"] == "2026-12-05T05:00:00+00:00"
+    assert payload["status"] == "green", "A concurrent capture must not invent in-progress maintenance work."
+    assert payload["site_count"] == payload["monitored_site_count"] == payload["current_evidence_count"] == 1
+    assert payload["current_snapshot_count"] == payload["current_care_check_count"] == 1
+    assert payload["missing_snapshot_count"] == payload["stale_snapshot_count"] == 0
+    assert payload["snapshot_gap_count"] == payload["care_check_gap_count"] == payload["monitoring_gap_count"] == 0
+    assert payload["unknown_count"] == payload["window_count"] == 0
+    assert payload["maintenance_evidence_percent"] == 100
+    assert payload["windows" if is_calendar else "sites"] == []
+    assert len(readers) == 1, "Maintenance scope, paired evidence, and coverage must share one reader."
+
+    # Only the next request sees committed work and account changes. The old
+    # reader must not keep a snapshot pinned or hide newly committed evidence.
+    current = client.get(endpoint, params=params)
+    if scoped and change != "capture":
+        assert current.status_code == 404
+        assert current.json() == {"detail": "No tracked sites found for client 'Client'.", "client": "Client"}
+    else:
+        assert current.status_code == 200
+        latest = current.json()
+        if change == "remove":
+            assert latest["status"] == "yellow"
+            assert latest["site_count"] == latest["current_evidence_count"] == 0
+            assert latest["maintenance_evidence_percent"] == latest["window_count"] == 0
+            assert latest["windows" if is_calendar else "sites"] == []
+        else:
+            total = 2 if change == "capture" else 1
+            assert latest["status"] == "red"
+            assert latest["site_count"] == total
+            assert latest["monitored_site_count"] == latest["current_evidence_count"] == 1
+            assert latest["current_snapshot_count"] == latest["current_care_check_count"] == 1
+            assert latest["monitoring_gap_count"] == latest["unknown_count"] == total - 1
+            assert latest["maintenance_evidence_percent"] == (50 if change == "capture" else 100)
+            assert latest["window_count"] == 1
+            assert latest["immediate_site_count" if is_calendar else "immediate_count"] == 1
+            assert latest["scheduled_site_count" if is_calendar else "scheduled_count"] == 0
+            if is_calendar:
+                window = latest["windows"][0]
+                assert window["window"] == "immediate"
+                assert window["site_count"] == window["client_count"] == 1
+                row = window["sites"][0]
+            else:
+                row = latest["sites"][0]
+                assert row["maintenance_window"] == "immediate"
+            expected_client = {"capture": "Client", "reassign": "Other Client", "unassign": "Unassigned"}[change]
+            assert row["url"] == "https://report-snapshot.example"
+            assert row["client"] == expected_client
+            assert row["risk_count"] == len(row["reasons"]) == 2

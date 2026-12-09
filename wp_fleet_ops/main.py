@@ -3969,11 +3969,12 @@ def _current_maintenance_rows(
 
 @app.get("/api/maintenance-windows")
 def api_maintenance_windows(client: str | None = None):
-    """Return maintenance work from current paired evidence, optionally by client."""
+    """Plan maintenance from one consistent registry/evidence snapshot."""
     now = datetime.now(timezone.utc)
     normalized_client = _normalize_client_filter(client)
+    registry, latest_snapshots, latest_care_checks = store.report_evidence()
     tracked_sites = [
-        site for site in store.list_sites()
+        site for site in registry
         if normalized_client is None
         or (site.get("client") or "Unassigned") == normalized_client
     ]
@@ -3987,8 +3988,8 @@ def api_maintenance_windows(client: str | None = None):
         )
     tracked_site_count = len(tracked_sites)
     tracked_urls = {site["url"] for site in tracked_sites}
-    dashboard_rows = [row for row in store.latest_dashboard() if row["url"] in tracked_urls]
-    care_checks = [check for check in store.latest_care_checks() if check["url"] in tracked_urls]
+    dashboard_rows = [row for row in latest_snapshots if row["url"] in tracked_urls]
+    care_checks = [check for check in latest_care_checks if check["url"] in tracked_urls]
     current_snapshot_rows = _current_snapshot_rows(dashboard_rows, now)
     current_care_urls = _current_care_check_urls(care_checks, now) & tracked_urls
     current_rows = _current_maintenance_rows(dashboard_rows, care_checks, now)
@@ -4131,11 +4132,12 @@ def _maintenance_calendar_windows(rows: list[dict]) -> list[dict]:
 
 @app.get("/api/maintenance-calendar")
 def api_maintenance_calendar(client: str | None = None):
-    """Return current paired-evidence maintenance calendar, optionally by client."""
+    """Group maintenance from one consistent registry/evidence snapshot."""
     now = datetime.now(timezone.utc)
     normalized_client = _normalize_client_filter(client)
+    registry, latest_snapshots, latest_care_checks = store.report_evidence()
     tracked_sites = [
-        site for site in store.list_sites()
+        site for site in registry
         if normalized_client is None
         or (site.get("client") or "Unassigned") == normalized_client
     ]
@@ -4149,8 +4151,8 @@ def api_maintenance_calendar(client: str | None = None):
         )
     tracked_site_count = len(tracked_sites)
     tracked_urls = {site["url"] for site in tracked_sites}
-    dashboard_rows = [row for row in store.latest_dashboard() if row["url"] in tracked_urls]
-    care_checks = [check for check in store.latest_care_checks() if check["url"] in tracked_urls]
+    dashboard_rows = [row for row in latest_snapshots if row["url"] in tracked_urls]
+    care_checks = [check for check in latest_care_checks if check["url"] in tracked_urls]
     current_snapshot_rows = _current_snapshot_rows(dashboard_rows, now)
     current_care_urls = _current_care_check_urls(care_checks, now) & tracked_urls
     current_rows = _current_maintenance_rows(dashboard_rows, care_checks, now)
