@@ -1520,3 +1520,104 @@ def test_slo_uses_one_database_snapshot(summary_app, monkeypatch, scoped, phase,
                 assert objective["met_count"] == met
                 assert objective["miss_count"] == total - met
                 assert objective["compliance_percent"] == (100 if total == 1 else 50) * met
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+@pytest.mark.parametrize("phase", ["before-fleet", "before-care"])
+@pytest.mark.parametrize("change", ["capture", "reassign", "unassign", "remove"])
+def test_risk_register_uses_one_database_snapshot(summary_app, monkeypatch, scoped, phase, change):
+    main, client = summary_app
+    store = main.store
+    attempts, readers = [], []
+
+    class RiskChangingConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            trigger = "join snapshots sn on sn.id" if phase == "before-fleet" else "join care_checks c on c.id"
+            if trigger in sql and not attempts:
+                with closing(sqlite3.connect(store.path, timeout=0)) as writer, writer:
+                    writer.row_factory = sqlite3.Row
+                    if change == "remove":
+                        writer.execute("delete from care_checks")
+                        writer.execute("delete from snapshots")
+                        writer.execute("delete from sites")
+                    else:
+                        capture(store, failing=True, connection=writer)
+                        writer.execute("update snapshots set ssl_days=5, backup_age_hours=96, response_ms=1800, wp_updates=6, security_header_count=0 where id=(select max(id) from snapshots)")
+                        writer.execute("update care_checks set ssl_days_remaining=2, backup_age_hours=120, latency_ms=2600, update_count=8 where id=(select max(id) from care_checks)")
+                        if change == "capture":
+                            store._upsert_site(writer, "New Site", "https://new-report.example", "Client")
+                        else:
+                            writer.execute("update sites set client=?", ("Other Client" if change == "reassign" else "",))
+                attempts.append("committed")
+            return super().execute(sql, *args, **kwargs)
+
+    def connect():
+        con = sqlite3.connect(store.path, factory=RiskChangingConnection, check_same_thread=False)
+        con.row_factory = sqlite3.Row
+
+        def authorize(action, *_args):
+            assert action not in (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE)
+            return sqlite3.SQLITE_OK
+
+        con.set_authorizer(authorize)
+        readers.append(con)
+        return con
+
+    monkeypatch.setattr(store, "_connect", connect)
+    original_entries = main._risk_register_entries
+
+    def entries_after_reader_closes(*args, **kwargs):
+        for reader in readers:
+            with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+                reader.execute("select 1")
+        return original_entries(*args, **kwargs)
+
+    monkeypatch.setattr(main, "_risk_register_entries", entries_after_reader_closes)
+    params = {"client": "  Client  "} if scoped else {}
+    response = client.get("/api/risk-register", params=params)
+    assert response.status_code == 200
+    assert attempts == ["committed"], "Risk-register reads must not block the concurrent WAL writer."
+    payload = response.json()
+    assert payload["client"] == ("Client" if scoped else None)
+    assert payload["generated_at"] == "2026-12-05T05:00:00+00:00"
+    assert payload["status"] == "green", "A concurrent capture must not invent an in-progress risk."
+    assert payload["site_count"] == payload["monitored_site_count"] == payload["current_evidence_count"] == 1
+    assert payload["current_snapshot_count"] == payload["current_care_check_count"] == 1
+    assert payload["snapshot_gap_count"] == payload["care_check_gap_count"] == payload["monitoring_gap_count"] == 0
+    assert payload["unknown_count"] == payload["category_count"] == 0
+    assert payload["critical_category_count"] == payload["warning_category_count"] == 0
+    assert payload["risk_evidence_percent"] == 100
+    assert payload["entries"] == []
+    assert len(readers) == 1, "Risk-register account scope, paired evidence, and coverage must share one reader."
+
+    current = client.get("/api/risk-register", params=params)
+    if scoped and change != "capture":
+        assert current.status_code == 404
+        assert current.json() == {"detail": "No tracked sites found for client 'Client'.", "client": "Client"}
+    else:
+        assert current.status_code == 200
+        latest = current.json()
+        if change == "remove":
+            assert latest["status"] == "yellow"
+            assert latest["site_count"] == latest["current_evidence_count"] == 0
+            assert latest["risk_evidence_percent"] == latest["category_count"] == 0
+            assert latest["entries"] == []
+        else:
+            total = 2 if change == "capture" else 1
+            assert latest["status"] == "red"
+            assert latest["site_count"] == total
+            assert latest["monitored_site_count"] == 1
+            assert latest["current_snapshot_count"] == latest["current_care_check_count"] == latest["current_evidence_count"] == 1
+            assert latest["monitoring_gap_count"] == latest["unknown_count"] == total - 1
+            assert latest["risk_evidence_percent"] == (50 if change == "capture" else 100)
+            assert latest["category_count"] == latest["critical_category_count"] == 6
+            assert latest["warning_category_count"] == 0
+            assert {entry["category"] for entry in latest["entries"]} == {
+                "availability", "tls", "updates", "backups", "performance", "security",
+            }
+            expected_client = {"capture": "Client", "reassign": "Other Client", "unassign": "Unassigned"}[change]
+            for entry in latest["entries"]:
+                assert entry["affected_site_count"] == 1
+                assert entry["highest_severity"] == "critical"
+                assert entry["sites"][0]["url"] == "https://report-snapshot.example"
+                assert entry["sites"][0]["client"] == expected_client

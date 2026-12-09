@@ -249,6 +249,9 @@ reassignments, or removals cannot mix SLA inventory states.
 `/api/slo` also shares that snapshot for account membership, objective evidence,
 compliance denominators, and paired coverage, preventing concurrent captures,
 reassignments, or removals from mixing objective states.
+`/api/risk-register` uses the same reader for account membership, paired risk
+categories, affected-site identities, and coverage totals, so concurrent captures,
+reassignments, or removals cannot mix risk-register states.
 A concurrent capture, account change, or site removal cannot split those reads
 across different database states. The WAL reader does not reserve the writer
 lock and closes before calculating results, generating reports, or rendering
