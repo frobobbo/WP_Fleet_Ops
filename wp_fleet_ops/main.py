@@ -4199,11 +4199,12 @@ def api_maintenance_calendar(client: str | None = None):
 
 @app.get("/api/slo")
 def api_slo(client: str | None = None):
-    """Return objectives backed by current paired evidence, optionally by client."""
+    """Return objectives from one consistent registry/evidence snapshot."""
     now = datetime.now(timezone.utc)
     normalized_client = _normalize_client_filter(client)
+    registry, latest_snapshots, latest_care_checks = store.report_evidence()
     tracked_sites = [
-        site for site in store.list_sites()
+        site for site in registry
         if normalized_client is None
         or (site.get("client") or "Unassigned") == normalized_client
     ]
@@ -4213,9 +4214,9 @@ def api_slo(client: str | None = None):
             detail=f"No tracked sites found for client '{normalized_client}'.",
         )
     tracked_urls = {site["url"] for site in tracked_sites}
-    rows = [row for row in store.latest_dashboard() if row["url"] in tracked_urls]
+    rows = [row for row in latest_snapshots if row["url"] in tracked_urls]
     care_checks = [
-        check for check in store.latest_care_checks() if check["url"] in tracked_urls
+        check for check in latest_care_checks if check["url"] in tracked_urls
     ]
     current_snapshot_rows = _current_snapshot_rows(rows, now)
     current_care_urls = _current_care_check_urls(care_checks, now)

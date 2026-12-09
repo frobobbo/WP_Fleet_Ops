@@ -1423,3 +1423,100 @@ def test_sla_breaches_use_one_database_snapshot(summary_app, monkeypatch, scoped
                 "availability": "down", "tls_certificate": "2 days remaining",
                 "backup_freshness": "120 hours old", "response_time": "2600 ms",
             }
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+@pytest.mark.parametrize("phase", ["before-fleet", "before-care"])
+@pytest.mark.parametrize("change", ["capture", "reassign", "unassign", "remove"])
+def test_slo_uses_one_database_snapshot(summary_app, monkeypatch, scoped, phase, change):
+    main, client = summary_app
+    store = main.store
+    attempts, readers = [], []
+
+    class SloChangingConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            trigger = "join snapshots sn on sn.id" if phase == "before-fleet" else "join care_checks c on c.id"
+            if trigger in sql and not attempts:
+                with closing(sqlite3.connect(store.path, timeout=0)) as writer, writer:
+                    writer.row_factory = sqlite3.Row
+                    if change == "remove":
+                        writer.execute("delete from care_checks")
+                        writer.execute("delete from snapshots")
+                        writer.execute("delete from sites")
+                    else:
+                        capture(store, failing=True, connection=writer)
+                        writer.execute("update snapshots set ssl_days=5, backup_age_hours=96, response_ms=1800, security_header_count=0 where id=(select max(id) from snapshots)")
+                        writer.execute("update care_checks set ssl_days_remaining=2, backup_age_hours=120, latency_ms=2600 where id=(select max(id) from care_checks)")
+                        if change == "capture":
+                            store._upsert_site(writer, "New Site", "https://new-report.example", "Client")
+                        else:
+                            writer.execute("update sites set client=?", ("Other Client" if change == "reassign" else "",))
+                attempts.append("committed")
+            return super().execute(sql, *args, **kwargs)
+
+    def connect():
+        con = sqlite3.connect(store.path, factory=SloChangingConnection, check_same_thread=False)
+        con.row_factory = sqlite3.Row
+
+        def authorize(action, *_args):
+            assert action not in (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE)
+            return sqlite3.SQLITE_OK
+
+        con.set_authorizer(authorize)
+        readers.append(con)
+        return con
+
+    monkeypatch.setattr(store, "_connect", connect)
+    original_slo_row = main._slo_row
+
+    def objective_after_reader_closes(*args, **kwargs):
+        for reader in readers:
+            with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+                reader.execute("select 1")
+        return original_slo_row(*args, **kwargs)
+
+    monkeypatch.setattr(main, "_slo_row", objective_after_reader_closes)
+    params = {"client": "  Client  "} if scoped else {}
+    response = client.get("/api/slo", params=params)
+    assert response.status_code == 200
+    assert attempts == ["committed"], "SLO reads must not block the concurrent WAL writer."
+    payload = response.json()
+    assert payload["client"] == ("Client" if scoped else None)
+    assert payload["generated_at"] == "2026-12-05T05:00:00+00:00"
+    assert payload["site_count"] == payload["monitored_site_count"] == payload["current_evidence_count"] == 1
+    assert payload["current_snapshot_count"] == payload["current_care_check_count"] == 1
+    assert payload["snapshot_gap_count"] == payload["care_check_gap_count"] == payload["monitoring_gap_count"] == 0
+    assert payload["paired_coverage_percent"] == 100
+    assert payload["objective_count"] == 6
+    assert payload["at_risk_count"] == 0
+    assert all(
+        objective["met_count"] == 1 and objective["miss_count"] == 0
+        and objective["compliance_percent"] == 100 and objective["status"] == "healthy"
+        for objective in payload["objectives"]
+    ), "A concurrent capture must not change the in-progress SLO objectives."
+    assert len(readers) == 1, "SLO account scope, objective evidence, and denominator must share one reader."
+
+    current = client.get("/api/slo", params=params)
+    if scoped and change != "capture":
+        assert current.status_code == 404
+        assert current.json() == {"detail": "No tracked sites found for client 'Client'."}
+    else:
+        assert current.status_code == 200
+        latest = current.json()
+        if change == "remove":
+            assert latest["site_count"] == latest["current_evidence_count"] == 0
+            assert latest["paired_coverage_percent"] == latest["at_risk_count"] == 0
+            assert latest["worst_objective"] is None
+            assert all(objective["status"] == "unknown" for objective in latest["objectives"])
+        else:
+            total = 2 if change == "capture" else 1
+            assert latest["site_count"] == total
+            assert latest["current_snapshot_count"] == latest["current_care_check_count"] == latest["current_evidence_count"] == 1
+            assert latest["snapshot_gap_count"] == latest["care_check_gap_count"] == latest["monitoring_gap_count"] == total - 1
+            assert latest["paired_coverage_percent"] == (50 if change == "capture" else 100)
+            assert latest["at_risk_count"] == (6 if change == "capture" else 5)
+            for objective in latest["objectives"]:
+                met = int(objective["name"] == "monitoring")
+                assert objective["met_count"] == met
+                assert objective["miss_count"] == total - met
+                assert objective["compliance_percent"] == (100 if total == 1 else 50) * met
