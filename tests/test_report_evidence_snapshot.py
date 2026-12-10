@@ -1730,3 +1730,115 @@ def test_maintenance_planning_uses_one_database_snapshot(summary_app, monkeypatc
             assert row["url"] == "https://report-snapshot.example"
             assert row["client"] == expected_client
             assert row["risk_count"] == len(row["reasons"]) == 2
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+@pytest.mark.parametrize("phase", ["before-fleet", "before-care"])
+@pytest.mark.parametrize("change", ["capture", "reassign", "unassign", "remove"])
+def test_backup_remediation_uses_one_database_snapshot(summary_app, monkeypatch, scoped, phase, change):
+    main, client = summary_app
+    store = main.store
+    attempts, readers = [], []
+
+    class BackupChangingConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            trigger = "join snapshots sn on sn.id" if phase == "before-fleet" else "join care_checks c on c.id"
+            if trigger in sql and not attempts:
+                with closing(sqlite3.connect(store.path, timeout=0)) as writer, writer:
+                    writer.row_factory = sqlite3.Row
+                    writer.execute("pragma foreign_keys = on")
+                    if change == "remove":
+                        writer.execute("delete from care_checks")
+                        writer.execute("delete from snapshots")
+                        writer.execute("delete from sites")
+                    else:
+                        capture(store, connection=writer)
+                        writer.execute("update snapshots set backup_age_hours=96 where id=(select max(id) from snapshots)")
+                        writer.execute("update care_checks set backup_age_hours=120 where id=(select max(id) from care_checks)")
+                        if change == "capture":
+                            store._upsert_site(writer, "New Site", "https://new-report.example", "Client")
+                        else:
+                            writer.execute("update sites set client=?", ("Other Client" if change == "reassign" else "",))
+                attempts.append("committed")
+            return super().execute(sql, *args, **kwargs)
+
+    def connect():
+        con = sqlite3.connect(store.path, factory=BackupChangingConnection, check_same_thread=False)
+        con.row_factory = sqlite3.Row
+
+        def authorize(action, *_args):
+            assert action not in (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE)
+            return sqlite3.SQLITE_OK
+
+        con.set_authorizer(authorize)
+        readers.append(con)
+        return con
+
+    monkeypatch.setattr(store, "_connect", connect)
+    original_status = main._backup_status
+
+    def status_after_reader_closes(*args, **kwargs):
+        for reader in readers:
+            with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+                reader.execute("select 1")
+        return original_status(*args, **kwargs)
+
+    monkeypatch.setattr(main, "_backup_status", status_after_reader_closes)
+    params = {"client": "  Client  "} if scoped else {}
+    response = client.get("/api/backup-remediation", params=params)
+    assert response.status_code == 200
+    assert attempts == ["committed"], "Remediation reads must not block the concurrent WAL writer."
+    payload = response.json()
+    assert payload["client"] == ("Client" if scoped else None)
+    assert payload["generated_at"] == "2026-12-05T05:00:00+00:00"
+    assert payload["status"] == "green", "A concurrent capture must not invent in-progress backup work."
+    assert payload["client_count"] == payload["site_count"] == payload["current_evidence_count"] == 1
+    assert payload["current_snapshot_count"] == payload["current_care_check_count"] == 1
+    assert payload["snapshot_gap_count"] == payload["care_check_gap_count"] == payload["monitoring_gap_count"] == 0
+    assert payload["unknown_count"] == payload["stale_site_count"] == payload["critical_site_count"] == 0
+    assert payload["backup_evidence_percent"] == 100
+    account = payload["clients"][0]
+    assert account["client"] == "Client"
+    assert account["backup_status"] == "fresh"
+    assert account["fresh_site_count"] == account["site_count"] == 1
+    assert account["oldest_backup_age_hours"] == 12
+    assert account["sites"] == []
+    assert account["recommended_action"] == "Continue normal backup monitoring."
+    assert len(readers) == 1, "Remediation account scope, paired evidence, and totals must share one reader."
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        readers[0].execute("select 1")
+
+    # Only the next request sees committed evidence, account changes, or removal.
+    current = client.get("/api/backup-remediation", params=params)
+    if scoped and change != "capture":
+        assert current.status_code == 404
+        assert current.json() == {"detail": "No tracked sites found for client 'Client'.", "client": "Client"}
+    else:
+        assert current.status_code == 200
+        latest = current.json()
+        if change == "remove":
+            assert latest["status"] == "yellow"
+            assert latest["site_count"] == latest["current_evidence_count"] == 0
+            assert latest["backup_evidence_percent"] == latest["client_count"] == 0
+            assert latest["clients"] == []
+        else:
+            total = 2 if change == "capture" else 1
+            assert latest["status"] == "red"
+            assert latest["site_count"] == total
+            assert latest["current_snapshot_count"] == latest["current_care_check_count"] == latest["current_evidence_count"] == 1
+            assert latest["monitoring_gap_count"] == latest["unknown_count"] == total - 1
+            assert latest["backup_evidence_percent"] == (50 if change == "capture" else 100)
+            assert latest["critical_site_count"] == latest["stale_site_count"] == 1
+            account = latest["clients"][0]
+            expected_client = {"capture": "Client", "reassign": "Other Client", "unassign": "Unassigned"}[change]
+            assert account["client"] == expected_client
+            assert account["backup_status"] == "critical"
+            assert account["oldest_backup_age_hours"] == 120
+            assert account["critical_site_count"] == 1
+            assert account["unknown_site_count"] == total - 1
+            row = account["sites"][0]
+            assert row["url"] == "https://report-snapshot.example"
+            assert row["backup_status"] == "critical"
+            assert row["backup_age_hours"] == row["last_observed_care_backup_age_hours"] == 120
+            assert row["last_observed_backup_age_hours"] == 96
+            assert row["evidence_status"] == "current"

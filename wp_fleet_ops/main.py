@@ -2326,13 +2326,14 @@ def api_backup_remediation(client: str | None = None):
     """Group backup work, optionally scoped to one client account."""
     now = datetime.now(timezone.utc)
     normalized_client = _normalize_client_filter(client)
-    latest_by_url = {row["url"]: row for row in store.latest_dashboard()}
+    registry, latest_snapshots, latest_care_checks = store.report_evidence()
+    latest_by_url = {row["url"]: row for row in latest_snapshots}
     care_checks_by_url = {
-        check["url"]: check for check in store.latest_care_checks()
+        check["url"]: check for check in latest_care_checks
     }
     tracked_sites = [
         site
-        for site in store.list_sites()
+        for site in registry
         if normalized_client is None
         or (site.get("client") or "Unassigned") == normalized_client
     ]
