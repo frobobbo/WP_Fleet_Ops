@@ -1947,3 +1947,122 @@ def test_restore_drill_queue_uses_one_database_snapshot(summary_app, monkeypatch
             assert row["backup_age_hours"] == row["last_observed_care_backup_age_hours"] == 288
             assert row["last_observed_backup_age_hours"] == 240
             assert row["evidence_status"] == "current"
+
+
+@pytest.mark.parametrize("initial_ssl_days", [90, 0])
+@pytest.mark.parametrize("scoped", [False, True])
+@pytest.mark.parametrize("phase", ["before-fleet", "before-care"])
+@pytest.mark.parametrize("change", ["capture", "reassign", "unassign", "remove"])
+def test_certificate_calendar_uses_one_database_snapshot(summary_app, monkeypatch, initial_ssl_days, scoped, phase, change):
+    main, client = summary_app
+    store = main.store
+    with closing(store._connect()) as con, con:
+        con.execute("update snapshots set ssl_days=?", (initial_ssl_days,))
+        con.execute("update care_checks set ssl_days_remaining=?", (initial_ssl_days,))
+    attempts, readers = [], []
+
+    class CertificateChangingConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            trigger = "join snapshots sn on sn.id" if phase == "before-fleet" else "join care_checks c on c.id"
+            if trigger in sql and not attempts:
+                with closing(sqlite3.connect(store.path, timeout=0)) as writer, writer:
+                    writer.row_factory = sqlite3.Row
+                    writer.execute("pragma foreign_keys = on")
+                    if change == "remove":
+                        writer.execute("delete from care_checks")
+                        writer.execute("delete from snapshots")
+                        writer.execute("delete from sites")
+                    else:
+                        capture(store, connection=writer)
+                        writer.execute("update snapshots set ssl_days=20 where id=(select max(id) from snapshots)")
+                        writer.execute("update care_checks set ssl_days_remaining=4 where id=(select max(id) from care_checks)")
+                        if change == "capture":
+                            store._upsert_site(writer, "New Site", "https://new-report.example", "Client")
+                        else:
+                            writer.execute("update sites set client=?", ("Other Client" if change == "reassign" else "",))
+                attempts.append("committed")
+            return super().execute(sql, *args, **kwargs)
+
+    def connect():
+        con = sqlite3.connect(store.path, factory=CertificateChangingConnection, check_same_thread=False)
+        con.row_factory = sqlite3.Row
+
+        def authorize(action, *_args):
+            assert action not in (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE)
+            return sqlite3.SQLITE_OK
+
+        con.set_authorizer(authorize)
+        readers.append(con)
+        return con
+
+    monkeypatch.setattr(store, "_connect", connect)
+    original_freshness = main._snapshot_freshness
+
+    def freshness_after_reader_closes(*args, **kwargs):
+        for reader in readers:
+            with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+                reader.execute("select 1")
+        return original_freshness(*args, **kwargs)
+
+    monkeypatch.setattr(main, "_snapshot_freshness", freshness_after_reader_closes)
+    params = {"client": "  Client  "} if scoped else {}
+    response = client.get("/api/certificate-renewal-calendar", params=params)
+    assert response.status_code == 200
+    assert attempts == ["committed"], "Renewal reads must not block the concurrent WAL writer."
+    payload = response.json()
+    assert payload["client"] == ("Client" if scoped else None)
+    assert payload["generated_at"] == "2026-12-05T05:00:00+00:00"
+    assert payload["status"] == ("red" if initial_ssl_days == 0 else "green")
+    assert payload["site_count"] == payload["current_evidence_count"] == 1
+    assert payload["unknown_count"] == payload["immediate_count"] == payload["scheduled_count"] == 0
+    assert payload["renewal_evidence_percent"] == 100
+    assert payload["renewal_count"] == payload["overdue_count"] == (1 if initial_ssl_days == 0 else 0)
+    if initial_ssl_days == 0:
+        row = payload["sites"][0]
+        assert row["client"] == "Client"
+        assert row["renewal_window"] == "overdue"
+        assert row["ssl_days_remaining"] == row["last_observed_ssl_days_remaining"] == row["last_observed_care_ssl_days_remaining"] == 0
+        assert row["recommended_action"] == "Replace the expired certificate and verify HTTPS immediately."
+    else:
+        assert payload["sites"] == [], "A concurrent capture must not invent an in-progress renewal."
+    assert len(readers) == 1, "Renewal account scope, paired evidence, and totals must share one reader."
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        readers[0].execute("select 1")
+
+    # Only the next request sees the committed renewal, changed account, or removal.
+    current = client.get("/api/certificate-renewal-calendar", params=params)
+    if scoped and change != "capture":
+        assert current.status_code == 404
+        assert current.json() == {"detail": "No tracked sites found for client 'Client'.", "client": "Client"}
+    else:
+        assert current.status_code == 200
+        latest = current.json()
+        if change == "remove":
+            assert latest["status"] == "yellow"
+            assert latest["site_count"] == latest["current_evidence_count"] == latest["renewal_evidence_percent"] == 0
+            assert latest["renewal_count"] == latest["unknown_count"] == 0
+            assert latest["sites"] == []
+        else:
+            total = 2 if change == "capture" else 1
+            assert latest["status"] == "red"
+            assert latest["site_count"] == total
+            assert latest["current_evidence_count"] == 1
+            assert latest["unknown_count"] == total - 1
+            assert latest["renewal_evidence_percent"] == (50 if change == "capture" else 100)
+            assert latest["renewal_count"] == latest["immediate_count"] == 1
+            assert latest["overdue_count"] == latest["scheduled_count"] == 0
+            row = latest["sites"][0]
+            expected_client = {"capture": "Client", "reassign": "Other Client", "unassign": "Unassigned"}[change]
+            assert row["url"] == "https://report-snapshot.example"
+            assert row["client"] == expected_client
+            assert row["renewal_window"] == "immediate"
+            assert row["ssl_days_remaining"] == row["last_observed_care_ssl_days_remaining"] == 4
+            assert row["last_observed_ssl_days_remaining"] == 20
+            assert row["evidence_status"] == "current"
+            if change == "capture":
+                gap = latest["sites"][1]
+                assert gap["url"] == "https://new-report.example"
+                assert gap["renewal_window"] == "unknown"
+                assert gap["ssl_days_remaining"] is None
+                assert gap["snapshot_freshness"] == gap["care_check_freshness"] == "missing"
+                assert gap["evidence_status"] == "incomplete"

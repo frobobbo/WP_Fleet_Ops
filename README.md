@@ -267,6 +267,9 @@ reassignments, or removals cannot mix different backup-remediation states.
 `/api/restore-drill-queue` uses the same reader for account membership, paired
 backup ages, restore priorities, and coverage totals, preventing concurrent
 captures or registry changes from inventing or hiding restore-drill work.
+`/api/certificate-renewal-calendar` also shares that snapshot for account scope,
+paired certificate lifetimes, renewal windows, and coverage totals, so concurrent
+captures, reassignments, or removals cannot invent renewals or hide expiry work.
 A concurrent capture, account change, or site removal cannot split those reads
 across different database states. The WAL reader does not reserve the writer
 lock and closes before calculating results, generating reports, or rendering

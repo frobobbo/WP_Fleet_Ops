@@ -3377,9 +3377,12 @@ def api_certificate_renewal_calendar(client: str | None = None):
     """Return TLS renewals, optionally scoped by client, with paired evidence."""
     now = datetime.now(timezone.utc)
     normalized_client = _normalize_client_filter(client)
+    # Renewal scope, both certificate observations, and coverage must describe
+    # one state even when a capture or registry change commits during this read.
+    all_sites, fleet_rows, care_checks = store.report_evidence()
     tracked_sites = [
         site
-        for site in store.list_sites()
+        for site in all_sites
         if normalized_client is None
         or (site.get("client") or "Unassigned") == normalized_client
     ]
@@ -3391,9 +3394,9 @@ def api_certificate_renewal_calendar(client: str | None = None):
                 "client": normalized_client,
             },
         )
-    latest_by_url = {row["url"]: row for row in store.latest_dashboard()}
+    latest_by_url = {row["url"]: row for row in fleet_rows}
     care_checks_by_url = {
-        check["url"]: check for check in store.latest_care_checks()
+        check["url"]: check for check in care_checks
     }
     window_rank = {"overdue": 0, "immediate": 1, "unknown": 2, "scheduled": 3}
     freshness_rank = {"missing": 0, "invalid": 1, "clock_skew": 2, "stale": 3, "current": 4}
