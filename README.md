@@ -264,6 +264,9 @@ preventing concurrent captures or registry changes from inventing or hiding work
 `/api/backup-remediation` also shares that snapshot for account grouping, paired
 backup ages, remediation priorities, and coverage totals, so concurrent captures,
 reassignments, or removals cannot mix different backup-remediation states.
+`/api/restore-drill-queue` uses the same reader for account membership, paired
+backup ages, restore priorities, and coverage totals, preventing concurrent
+captures or registry changes from inventing or hiding restore-drill work.
 A concurrent capture, account change, or site removal cannot split those reads
 across different database states. The WAL reader does not reserve the writer
 lock and closes before calculating results, generating reports, or rendering
