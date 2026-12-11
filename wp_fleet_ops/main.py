@@ -5285,12 +5285,13 @@ def _site_scorecard_rows() -> list[dict]:
     now = datetime.now(timezone.utc)
     status_rank = {"unknown": 0, "critical": 1, "warning": 2, "healthy": 3}
     freshness_rank = {"missing": 0, "invalid": 1, "clock_skew": 2, "stale": 3, "current": 4}
-    latest_by_url = {row["url"]: row for row in store.latest_dashboard()}
+    registry, latest_snapshots, latest_care_checks = store.report_evidence()
+    latest_by_url = {row["url"]: row for row in latest_snapshots}
     care_checks_by_url = {
-        check["url"]: check for check in store.latest_care_checks()
+        check["url"]: check for check in latest_care_checks
     }
     rows = []
-    for site in store.list_sites():
+    for site in registry:
         row = latest_by_url.get(site["url"])
         care_check = care_checks_by_url.get(site["url"])
         care_check_freshness, care_check_age_hours = (
