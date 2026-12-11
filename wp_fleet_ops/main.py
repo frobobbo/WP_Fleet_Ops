@@ -319,16 +319,6 @@ def _normalize_client_filter(client: str | None) -> str | None:
     return "Unassigned" if normalized.casefold() == "unassigned" else normalized
 
 
-def _bounded_history_offset(limit: int, offset: int, total_count: int) -> int:
-    """Clamp an offset to a page that exists in the result set."""
-    if total_count == 0:
-        return 0
-    requested_offset = max(offset, 0)
-    if requested_offset >= total_count:
-        return ((total_count - 1) // limit) * limit
-    return requested_offset
-
-
 def _pagination_navigation(limit: int, offset: int, returned_count: int, total_count: int) -> dict:
     """Return navigation, page position, and exact result-range metadata."""
     range_end = offset + returned_count
@@ -5503,11 +5493,10 @@ def api_snapshot_history(
     bounded_limit = max(1, min(limit, 100))
     normalized_url = normalize_site_url(url) if url is not None else None
     normalized_client = _normalize_client_filter(client)
-    total_snapshot_count = store.count_snapshots(normalized_url, normalized_client)
-    bounded_offset = _bounded_history_offset(bounded_limit, offset, total_snapshot_count)
-    history_rows = store.recent_snapshots(
+    history_rows, total_snapshot_count, bounded_offset = store.history_page(
+        "snapshots",
         bounded_limit,
-        bounded_offset,
+        offset,
         normalized_url,
         normalized_client,
     )
@@ -5560,8 +5549,9 @@ def api_care_check_history(
     bounded_limit = max(1, min(limit, 100))
     normalized_url = normalize_site_url(url) if url is not None else None
     normalized_client = _normalize_client_filter(client)
-    total_care_check_count = store.count_care_checks(normalized_url, normalized_client)
-    bounded_offset = _bounded_history_offset(bounded_limit, offset, total_care_check_count)
+    history_rows, total_care_check_count, bounded_offset = store.history_page(
+        "care_checks", bounded_limit, offset, normalized_url, normalized_client,
+    )
     care_checks = [
         {
             "care_check_id": row["id"],
@@ -5584,12 +5574,7 @@ def api_care_check_history(
             "actions": row["actions"],
             "security_headers": row["security_headers"],
         }
-        for row in store.recent_care_checks(
-            bounded_limit,
-            bounded_offset,
-            normalized_url,
-            normalized_client,
-        )
+        for row in history_rows
     ]
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -5614,8 +5599,9 @@ def api_site_snapshot_history(url: str, limit: int = 25, offset: int = 0):
     """Return a paginated snapshot history for one site, newest first."""
     bounded_limit = max(1, min(limit, 100))
     normalized = normalize_site_url(url)
-    total_snapshot_count = store.count_site_snapshots(normalized)
-    bounded_offset = _bounded_history_offset(bounded_limit, offset, total_snapshot_count)
+    history_rows, total_snapshot_count, bounded_offset = store.history_page(
+        "snapshots", bounded_limit, offset, url=normalized,
+    )
     snapshots = [
         {
             "snapshot_id": row["id"],
@@ -5634,7 +5620,7 @@ def api_site_snapshot_history(url: str, limit: int = 25, offset: int = 0):
             "alert_count": len(row["alerts"]),
             "alerts": row["alerts"],
         }
-        for row in store.site_snapshots(normalized, bounded_limit, bounded_offset)
+        for row in history_rows
     ]
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),

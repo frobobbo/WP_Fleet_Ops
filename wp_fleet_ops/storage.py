@@ -257,6 +257,17 @@ class FleetOpsStore:
         client: str | None = None,
     ) -> list[dict]:
         """Return a page of care checks, optionally scoped by site or client."""
+        with closing(self._connect()) as con, con:
+            return self._recent_care_checks(con, limit, offset, url, client)
+
+    @staticmethod
+    def _recent_care_checks(
+        con: sqlite3.Connection,
+        limit: int,
+        offset: int,
+        url: str | None,
+        client: str | None,
+    ) -> list[dict]:
         sql = """
         select s.name, s.url, s.client, c.* from care_checks c
         join sites s on s.id=c.site_id
@@ -275,17 +286,21 @@ class FleetOpsStore:
             sql += " where " + " and ".join(filters)
         sql += " order by c.id desc limit ? offset ?"
         params.extend((limit, offset))
-        with closing(self._connect()) as con, con:
-            rows = []
-            for r in con.execute(sql, params):
-                d = dict(r)
-                d["actions"] = json.loads(d.pop("actions_json"))
-                d["security_headers"] = json.loads(d.pop("raw_json")).get("security_headers", {})
-                rows.append(d)
-            return rows
+        rows = []
+        for r in con.execute(sql, params):
+            d = dict(r)
+            d["actions"] = json.loads(d.pop("actions_json"))
+            d["security_headers"] = json.loads(d.pop("raw_json")).get("security_headers", {})
+            rows.append(d)
+        return rows
 
     def count_care_checks(self, url: str | None = None, client: str | None = None) -> int:
         """Return the care-check count, optionally scoped by site or client."""
+        with closing(self._connect()) as con, con:
+            return self._count_care_checks(con, url, client)
+
+    @staticmethod
+    def _count_care_checks(con: sqlite3.Connection, url: str | None, client: str | None) -> int:
         sql = "select count(*) from care_checks c join sites s on s.id=c.site_id"
         params: list[str] = []
         filters = []
@@ -299,8 +314,7 @@ class FleetOpsStore:
             params.append(client)
         if filters:
             sql += " where " + " and ".join(filters)
-        with closing(self._connect()) as con, con:
-            return int(con.execute(sql, params).fetchone()[0])
+        return int(con.execute(sql, params).fetchone()[0])
 
     def save_snapshot(self, site_id: int, site: FleetSite, score: int, alerts: list[Alert]) -> int:
         with closing(self._connect()) as con, con:
@@ -403,6 +417,17 @@ class FleetOpsStore:
         client: str | None = None,
     ) -> list[dict]:
         """Return a page of fleet snapshots, optionally scoped by site or client."""
+        with closing(self._connect()) as con, con:
+            return self._recent_snapshots(con, limit, offset, url, client)
+
+    @staticmethod
+    def _recent_snapshots(
+        con: sqlite3.Connection,
+        limit: int,
+        offset: int,
+        url: str | None,
+        client: str | None,
+    ) -> list[dict]:
         sql = """
         select s.name,s.url,s.client, sn.* from snapshots sn
         join sites s on s.id=sn.site_id
@@ -421,16 +446,20 @@ class FleetOpsStore:
             sql += " where " + " and ".join(filters)
         sql += " order by sn.id desc limit ? offset ?"
         params.extend((limit, offset))
-        with closing(self._connect()) as con, con:
-            rows = []
-            for r in con.execute(sql, params):
-                d = dict(r)
-                d["alerts"] = json.loads(d.pop("alerts_json"))
-                rows.append(d)
-            return rows
+        rows = []
+        for r in con.execute(sql, params):
+            d = dict(r)
+            d["alerts"] = json.loads(d.pop("alerts_json"))
+            rows.append(d)
+        return rows
 
     def count_snapshots(self, url: str | None = None, client: str | None = None) -> int:
         """Return the snapshot count, optionally scoped by site or client."""
+        with closing(self._connect()) as con, con:
+            return self._count_snapshots(con, url, client)
+
+    @staticmethod
+    def _count_snapshots(con: sqlite3.Connection, url: str | None, client: str | None) -> int:
         sql = "select count(*) from snapshots sn join sites s on s.id=sn.site_id"
         params: list[str] = []
         filters = []
@@ -444,8 +473,36 @@ class FleetOpsStore:
             params.append(client)
         if filters:
             sql += " where " + " and ".join(filters)
+        return int(con.execute(sql, params).fetchone()[0])
+
+    def history_page(
+        self,
+        kind: str,
+        limit: int = 25,
+        offset: int = 0,
+        url: str | None = None,
+        client: str | None = None,
+    ) -> tuple[list[dict], int, int]:
+        """Read history rows, total, and clamped offset from one WAL snapshot."""
+        if kind == "snapshots":
+            count, recent = self._count_snapshots, self._recent_snapshots
+        elif kind == "care_checks":
+            count, recent = self._count_care_checks, self._recent_care_checks
+        else:
+            raise ValueError("Unknown history kind.")
+        limit = max(1, min(limit, 100))
         with closing(self._connect()) as con, con:
-            return int(con.execute(sql, params).fetchone()[0])
+            # Pin the page to the count query's database state. A connection
+            # context alone does not start a transaction for SELECT statements.
+            con.execute("begin")
+            total = count(con, url, client)
+            bounded_offset = max(offset, 0)
+            if total == 0:
+                bounded_offset = 0
+            elif bounded_offset >= total:
+                bounded_offset = ((total - 1) // limit) * limit
+            rows = recent(con, limit, bounded_offset, url, client)
+            return rows, total, bounded_offset
 
     def recent_trend_snapshots(
         self,

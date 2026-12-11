@@ -286,6 +286,13 @@ templates; the next request sees newly committed evidence.
 Account scoping, freshness rules, export formats, and saved observations are
 unchanged.
 
+History pagination at `/api/snapshot-history`, `/api/care-check-history`, and
+`/api/site-snapshot-history` reads its count, clamped offset, and rows in one short
+SQLite read transaction. A concurrent capture, account reassignment, or site
+removal cannot make result ranges, totals, navigation, and returned evidence
+disagree within a response. The next request sees the committed change; account
+filters, newest-first ordering, response formats, and saved evidence are unchanged.
+
 Structured gaps also include `snapshot_age_hours` and `care_check_age_hours`,
 using the same UTC evaluation time and one-decimal-hour rounding as
 `/api/monitoring-coverage`. Missing or invalid source times use `null`;
