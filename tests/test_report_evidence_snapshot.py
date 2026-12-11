@@ -2066,3 +2066,119 @@ def test_certificate_calendar_uses_one_database_snapshot(summary_app, monkeypatc
                 assert gap["ssl_days_remaining"] is None
                 assert gap["snapshot_freshness"] == gap["care_check_freshness"] == "missing"
                 assert gap["evidence_status"] == "incomplete"
+
+
+@pytest.mark.parametrize("source", ["snapshots", "care-checks"])
+@pytest.mark.parametrize("initial_stale", [False, True])
+@pytest.mark.parametrize("scoped", [False, True])
+@pytest.mark.parametrize("phase", ["before-fleet", "before-care"])
+@pytest.mark.parametrize("change", ["capture", "reassign", "unassign", "remove"])
+def test_stale_queues_use_one_database_snapshot(summary_app, monkeypatch, source, initial_stale, scoped, phase, change):
+    main, client = summary_app
+    store = main.store
+    stale_at = "2026-11-01T04:00:00+00:00"
+    current_at = "2026-12-05T04:00:00+00:00"
+    initial_at = stale_at if initial_stale else current_at
+    next_at = current_at if initial_stale else stale_at
+    with closing(store._connect()) as con, con:
+        con.execute("update snapshots set captured_at=?", (initial_at,))
+        con.execute("update care_checks set checked_at=?", (initial_at,))
+    attempts, readers = [], []
+
+    class StalenessChangingConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            trigger = "join snapshots sn on sn.id" if phase == "before-fleet" else "join care_checks c on c.id"
+            if trigger in sql and not attempts:
+                with closing(sqlite3.connect(store.path, timeout=0)) as writer, writer:
+                    writer.row_factory = sqlite3.Row
+                    if change == "remove":
+                        writer.execute("delete from care_checks")
+                        writer.execute("delete from snapshots")
+                        writer.execute("delete from sites")
+                    else:
+                        capture(store, connection=writer)
+                        writer.execute("update snapshots set captured_at=? where id=(select max(id) from snapshots)", (next_at,))
+                        writer.execute("update care_checks set checked_at=? where id=(select max(id) from care_checks)", (next_at,))
+                        if change == "capture":
+                            store._upsert_site(writer, "New Site", "https://new-report.example", "Client")
+                        else:
+                            writer.execute("update sites set client=?", ("Other Client" if change == "reassign" else "",))
+                attempts.append("committed")
+            return super().execute(sql, *args, **kwargs)
+
+    def connect():
+        con = sqlite3.connect(store.path, factory=StalenessChangingConnection, check_same_thread=False)
+        con.row_factory = sqlite3.Row
+
+        def authorize(action, *_args):
+            assert action not in (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE)
+            return sqlite3.SQLITE_OK
+
+        con.set_authorizer(authorize)
+        readers.append(con)
+        return con
+
+    monkeypatch.setattr(store, "_connect", connect)
+    original_freshness = main._snapshot_freshness
+
+    def freshness_after_reader_closes(*args, **kwargs):
+        for reader in readers:
+            with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+                reader.execute("select 1")
+        return original_freshness(*args, **kwargs)
+
+    monkeypatch.setattr(main, "_snapshot_freshness", freshness_after_reader_closes)
+    params = {"client": "  Client  "} if scoped else {}
+    endpoint = f"/api/stale-{source}"
+    evidence_key = "snapshot" if source == "snapshots" else "care_check"
+    response = client.get(endpoint, params=params)
+    assert response.status_code == 200
+    assert attempts == ["committed"], "Stale-evidence reads must not block concurrent WAL writers."
+    payload = response.json()
+    assert payload["client"] == ("Client" if scoped else None)
+    assert payload["generated_at"] == "2026-12-05T05:00:00+00:00"
+    assert payload["site_count"] == 1
+    assert payload["stale_count"] == int(initial_stale)
+    assert payload[f"current_{evidence_key}_count"] == int(not initial_stale)
+    assert payload[f"{evidence_key}_coverage_percent"] == (0 if initial_stale else 100)
+    assert payload[f"missing_{evidence_key}_count"] == payload["invalid_timestamp_count"] == payload["clock_skew_count"] == 0
+    if initial_stale:
+        row = payload["sites"][0]
+        assert row["client"] == "Client"
+        assert row["staleness_status"] == "stale"
+        assert row[f"latest_{evidence_key}_at"] == stale_at
+    else:
+        assert payload["sites"] == []
+    assert len(readers) == 1, "Registry scope, evidence, and staleness totals must share one reader."
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        readers[0].execute("select 1")
+
+    # Only the next request sees the committed capture, account change, or removal.
+    current = client.get(endpoint, params=params)
+    if scoped and change != "capture":
+        assert current.status_code == 404
+        assert current.json() == {"detail": "No tracked sites found for client 'Client'.", "client": "Client"}
+        return
+    assert current.status_code == 200
+    latest = current.json()
+    if change == "remove":
+        assert latest["site_count"] == latest["stale_count"] == latest[f"current_{evidence_key}_count"] == 0
+        assert latest["sites"] == []
+        return
+    total = 2 if change == "capture" else 1
+    missing = int(change == "capture")
+    current_count = int(initial_stale)
+    assert latest["site_count"] == total
+    assert latest["stale_count"] == int(not initial_stale) + missing
+    assert latest[f"current_{evidence_key}_count"] == current_count
+    assert latest[f"missing_{evidence_key}_count"] == missing
+    assert latest[f"{evidence_key}_coverage_percent"] == round(current_count / total * 100)
+    if not initial_stale:
+        row = next(site for site in latest["sites"] if site["url"] == "https://report-snapshot.example")
+        assert row["client"] == {"capture": "Client", "reassign": "Other Client", "unassign": "Unassigned"}[change]
+        assert row["staleness_status"] == "stale"
+        assert row[f"latest_{evidence_key}_at"] == stale_at
+    if change == "capture":
+        gap = next(site for site in latest["sites"] if site["url"] == "https://new-report.example")
+        assert gap["staleness_status"] == "missing"
+        assert gap[f"latest_{evidence_key}_at"] is None

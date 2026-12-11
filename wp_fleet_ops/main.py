@@ -4772,9 +4772,10 @@ def api_stale_snapshots(
     threshold_hours = max(threshold_hours, 1)
     now = datetime.now(timezone.utc)
     normalized_client = _normalize_client_filter(client)
+    tracked_sites, dashboard_rows, _care_checks = store.report_evidence()
     all_sites = [
         site
-        for site in store.list_sites()
+        for site in tracked_sites
         if normalized_client is None
         or (site.get("client") or "Unassigned") == normalized_client
     ]
@@ -4786,7 +4787,7 @@ def api_stale_snapshots(
                 "client": normalized_client,
             },
         )
-    latest_by_url = {row["url"]: row for row in store.latest_dashboard()}
+    latest_by_url = {row["url"]: row for row in dashboard_rows}
     sites = []
     for site in all_sites:
         row = latest_by_url.get(site["url"])
@@ -4852,9 +4853,10 @@ def api_stale_care_checks(
     threshold_hours = max(threshold_hours, 1)
     now = datetime.now(timezone.utc)
     normalized_client = _normalize_client_filter(client)
+    tracked_sites, _dashboard_rows, care_checks = store.report_evidence()
     all_sites = [
         site
-        for site in store.list_sites()
+        for site in tracked_sites
         if normalized_client is None
         or (site.get("client") or "Unassigned") == normalized_client
     ]
@@ -4866,7 +4868,7 @@ def api_stale_care_checks(
                 "client": normalized_client,
             },
         )
-    latest_by_url = {row["url"]: row for row in store.latest_care_checks()}
+    latest_by_url = {row["url"]: row for row in care_checks}
     sites = []
     for site in all_sites:
         row = latest_by_url.get(site["url"])
