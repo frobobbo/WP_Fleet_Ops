@@ -2280,3 +2280,102 @@ def test_scorecards_use_one_database_snapshot(summary_app, monkeypatch, initial_
         assert gap["score"] is None
         assert gap["snapshot_freshness"] == gap["care_check_freshness"] == "missing"
         assert gap["evidence_status"] == "incomplete"
+
+
+@pytest.mark.parametrize("endpoint,scoped", [
+    ("/api/site-priorities", False),
+    ("/api/site-priorities", True),
+    ("/api/client-priorities", False),
+])
+@pytest.mark.parametrize("initial_failing", [False, True])
+@pytest.mark.parametrize("phase", ["before-fleet", "before-care"])
+@pytest.mark.parametrize("change", ["capture", "reassign", "unassign", "remove"])
+def test_priority_queues_use_one_database_snapshot(summary_app, monkeypatch, endpoint, scoped, initial_failing, phase, change):
+    main, client = summary_app
+    store = main.store
+    if initial_failing:
+        capture(store, failing=True)
+    params = {"limit": 1, **({"client": "  Client  "} if scoped else {})}
+    baseline = client.get(endpoint, params=params).json()
+    count_key = "site_count" if endpoint == "/api/site-priorities" else "tracked_site_count"
+    rows_key = "sites" if endpoint == "/api/site-priorities" else "clients"
+    assert baseline[count_key] == baseline["current_evidence_count"] == 1
+    assert len(baseline[rows_key]) == int(initial_failing)
+    attempts, readers = [], []
+
+    class PriorityChangingConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            trigger = "join snapshots sn on sn.id" if phase == "before-fleet" else "join care_checks c on c.id"
+            if trigger in sql and not attempts:
+                with closing(sqlite3.connect(store.path, timeout=0)) as writer, writer:
+                    writer.row_factory = sqlite3.Row
+                    writer.execute("pragma foreign_keys = on")
+                    if change == "remove":
+                        writer.execute("delete from care_checks")
+                        writer.execute("delete from snapshots")
+                        writer.execute("delete from sites")
+                    else:
+                        capture(store, failing=not initial_failing, connection=writer)
+                        if change == "capture":
+                            store._upsert_site(writer, "New Site", "https://new-report.example", "Client")
+                        else:
+                            writer.execute("update sites set client=?", ("Other Client" if change == "reassign" else "",))
+                attempts.append("committed")
+            return super().execute(sql, *args, **kwargs)
+
+    def connect():
+        con = sqlite3.connect(store.path, factory=PriorityChangingConnection, check_same_thread=False)
+        con.row_factory = sqlite3.Row
+
+        def authorize(action, *_args):
+            assert action not in (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE)
+            return sqlite3.SQLITE_OK
+
+        con.set_authorizer(authorize)
+        readers.append(con)
+        return con
+
+    monkeypatch.setattr(store, "_connect", connect)
+    original_freshness = main._snapshot_freshness
+
+    def freshness_after_reader_closes(*args, **kwargs):
+        for reader in readers:
+            with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+                reader.execute("select 1")
+        return original_freshness(*args, **kwargs)
+
+    monkeypatch.setattr(main, "_snapshot_freshness", freshness_after_reader_closes)
+    response = client.get(endpoint, params=params)
+    assert response.status_code == 200
+    assert attempts == ["committed"], "Priority reads must not block concurrent WAL writers."
+    assert response.json() == baseline, "Concurrent changes must not invent or hide priorities or coverage gaps."
+    assert len(readers) == 1, "Priority scope, paired evidence, ranking, and totals must share one reader."
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        readers[0].execute("select 1")
+
+    # The next request must see the complete capture, account change, or removal.
+    current = client.get(endpoint, params=params)
+    if scoped and change != "capture":
+        assert current.status_code == 404
+        assert current.json() == {"detail": "No tracked sites found for client 'Client'."}
+        return
+    assert current.status_code == 200
+    latest = current.json()
+    if change == "remove":
+        assert latest[count_key] == latest["current_evidence_count"] == latest["monitoring_gap_count"] == 0
+        assert latest[rows_key] == []
+        return
+    total = 2 if change == "capture" else 1
+    assert latest[count_key] == total
+    assert latest["current_snapshot_count"] == latest["current_care_check_count"] == latest["current_evidence_count"] == 1
+    assert latest["missing_snapshot_count"] == latest["monitoring_gap_count"] == total - 1
+    assert latest["priority_evidence_percent"] == (50 if change == "capture" else 100)
+    assert len(latest[rows_key]) == int(not initial_failing)
+    if not initial_failing:
+        row = latest[rows_key][0]
+        assert row["client"] == {"capture": "Client", "reassign": "Other Client", "unassign": "Unassigned"}[change]
+        assert row["priority_score"] > 0
+        assert row["critical_alert_count"] == 1
+    if endpoint == "/api/client-priorities":
+        assert latest["tracked_client_count"] == latest["monitored_client_count"] == 1
+        assert latest["monitoring_gap_client_count"] == int(change == "capture")

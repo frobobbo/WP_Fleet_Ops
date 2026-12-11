@@ -276,6 +276,9 @@ captures, account changes, or removals cannot invent or hide evidence gaps.
 `/api/site-scorecards` also uses this reader for account scope, paired badges,
 current and observed scores, next actions, and coverage totals, so concurrent
 captures or registry changes cannot invent or hide scorecard risks or gaps.
+`/api/site-priorities` and `/api/client-priorities` also share that snapshot for
+account membership, paired dispatch evidence, priority rankings, and coverage
+totals, preventing concurrent captures or registry changes from mixing queues.
 A concurrent capture, account change, or site removal cannot split those reads
 across different database states. The WAL reader does not reserve the writer
 lock and closes before calculating results, generating reports, or rendering

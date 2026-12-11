@@ -6007,8 +6007,9 @@ def api_site_priorities(limit: int = 10, client: str | None = None):
     severity_rank = {"critical": 0, "warning": 1, "info": 2}
     now = datetime.now(timezone.utc)
     normalized_client = _normalize_client_filter(client)
+    registry, latest_snapshots, latest_care_checks = store.report_evidence()
     tracked_sites = [
-        site for site in store.list_sites()
+        site for site in registry
         if normalized_client is None
         or (site.get("client") or "Unassigned") == normalized_client
     ]
@@ -6019,10 +6020,10 @@ def api_site_priorities(limit: int = 10, client: str | None = None):
         )
     tracked_urls = {site["url"] for site in tracked_sites}
     dashboard_rows = [
-        row for row in store.latest_dashboard() if row["url"] in tracked_urls
+        row for row in latest_snapshots if row["url"] in tracked_urls
     ]
     care_checks = [
-        check for check in store.latest_care_checks() if check["url"] in tracked_urls
+        check for check in latest_care_checks if check["url"] in tracked_urls
     ]
     current_snapshot_rows = _current_snapshot_rows(dashboard_rows, now)
     current_rows = _current_paired_snapshot_rows(dashboard_rows, care_checks, now)
@@ -6096,9 +6097,7 @@ def api_client_priorities(limit: int = 10):
     """Return current client priorities plus coverage needed to trust the queue."""
     bounded_limit = max(1, min(limit, 50))
     now = datetime.now(timezone.utc)
-    tracked_sites = store.list_sites()
-    dashboard_rows = store.latest_dashboard()
-    care_checks = store.latest_care_checks()
+    tracked_sites, dashboard_rows, care_checks = store.report_evidence()
     current_snapshot_rows = _current_snapshot_rows(dashboard_rows, now)
     current_rows = _current_paired_snapshot_rows(dashboard_rows, care_checks, now)
     current_evidence_urls = {row["url"] for row in current_rows}
