@@ -4710,7 +4710,9 @@ def _client_escalation_rows() -> list[dict]:
             },
         )
         row["critical_incident_count"] += 1
-        row["affected_sites"].add(incident["site"])
+        # Display names can repeat across registered endpoints. Count each URL
+        # once even when it has several critical incidents or shares a name.
+        row["affected_sites"].add(incident["url"])
         row["lowest_score"] = min(row["lowest_score"], incident["score"])
         captured_at = incident.get("latest_snapshot_at")
         if captured_at and (row["latest_snapshot_at"] is None or captured_at > row["latest_snapshot_at"]):
