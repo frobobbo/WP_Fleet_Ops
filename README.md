@@ -279,6 +279,11 @@ captures or registry changes cannot invent or hide scorecard risks or gaps.
 `/api/site-priorities` and `/api/client-priorities` also share that snapshot for
 account membership, paired dispatch evidence, priority rankings, and coverage
 totals, preventing concurrent captures or registry changes from mixing queues.
+`/api/incidents` also shares that snapshot for critical incidents, account scope,
+monitoring-gap details, and coverage totals. Incident filtering and coverage use
+one evaluation time, so evidence crossing the freshness boundary cannot be both
+current and stale within the same response. Concurrent captures, reassignments,
+or removals cannot contradict the returned incident and monitoring inventories.
 A concurrent capture, account change, or site removal cannot split those reads
 across different database states. The WAL reader does not reserve the writer
 lock and closes before calculating results, generating reports, or rendering

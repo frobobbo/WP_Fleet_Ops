@@ -884,6 +884,19 @@ def api_monitoring_coverage(client: str | None = None):
                 "client": normalized_client,
             },
         )
+    return _monitoring_coverage_payload(
+        tracked_sites, latest_snapshots, latest_care_checks, now, normalized_client,
+    )
+
+
+def _monitoring_coverage_payload(
+    tracked_sites: list[dict],
+    latest_snapshots: list[dict],
+    latest_care_checks: list[dict],
+    now: datetime,
+    normalized_client: str | None = None,
+) -> dict:
+    """Calculate coverage from already scoped evidence without another DB read."""
     snapshots_by_url = {row["url"]: row for row in latest_snapshots}
     care_checks_by_url = {row["url"]: row for row in latest_care_checks}
     sites = []
@@ -1869,18 +1882,30 @@ def api_client_workload():
 
 @app.get("/api/incidents")
 def api_incidents(client: str | None = None):
-    """Return critical current incidents, optionally scoped to one client."""
-    action_queue = api_actions(client)
-    assert isinstance(action_queue, dict)
+    """Return incidents and coverage from one consistent inventory snapshot."""
+    now = datetime.now(timezone.utc)
+    normalized_client = _normalize_client_filter(client)
+    registry, latest_snapshots, latest_care_checks = store.report_evidence()
+    tracked_sites = [
+        site
+        for site in registry
+        if normalized_client is None
+        or (site.get("client") or "Unassigned") == normalized_client
+    ]
+    if normalized_client is not None and not tracked_sites:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No tracked sites found for client '{normalized_client}'.",
+        )
+    tracked_urls = {site["url"] for site in tracked_sites}
     incidents = [
         action
-        for action in action_queue["actions"]
-        if action["severity"] == "critical"
+        for action in _current_actions(latest_snapshots, now, latest_care_checks)
+        if action["severity"] == "critical" and action["url"] in tracked_urls
     ]
-    coverage = api_monitoring_coverage(client)
-    # api_actions validates an explicit account filter before coverage is read,
-    # so this direct call always returns a payload rather than a 404 response.
-    assert isinstance(coverage, dict)
+    coverage = _monitoring_coverage_payload(
+        tracked_sites, latest_snapshots, latest_care_checks, now, normalized_client,
+    )
     monitoring_sites = [
         site for site in coverage["sites"] if site["coverage_status"] == "gap"
     ]
@@ -1889,8 +1914,8 @@ def api_incidents(client: str | None = None):
         "yellow" if not coverage["tracked_site_count"] or coverage["monitoring_gap_count"] else "green"
     )
     return {
-        "generated_at": datetime.now(timezone.utc).isoformat(),
-        "client": action_queue["client"],
+        "generated_at": now.isoformat(),
+        "client": normalized_client,
         "status": status,
         "tracked_site_count": coverage["tracked_site_count"],
         "current_evidence_count": coverage["current_evidence_count"],
