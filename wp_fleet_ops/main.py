@@ -4705,6 +4705,7 @@ def _client_escalation_rows() -> list[dict]:
                 "affected_sites": set(),
                 "lowest_score": incident["score"],
                 "latest_snapshot_at": None,
+                "_latest_snapshot_dt": None,
                 "top_incident": incident,
                 "incidents": [],
             },
@@ -4715,7 +4716,11 @@ def _client_escalation_rows() -> list[dict]:
         row["affected_sites"].add(incident["url"])
         row["lowest_score"] = min(row["lowest_score"], incident["score"])
         captured_at = incident.get("latest_snapshot_at")
-        if captured_at and (row["latest_snapshot_at"] is None or captured_at > row["latest_snapshot_at"]):
+        captured_dt = _parse_captured_at(captured_at)
+        if captured_dt is not None and (
+            row["_latest_snapshot_dt"] is None or captured_dt > row["_latest_snapshot_dt"]
+        ):
+            row["_latest_snapshot_dt"] = captured_dt
             row["latest_snapshot_at"] = captured_at
         if (incident["score"], incident["site"].lower(), incident["message"].lower()) < (
             row["top_incident"]["score"],
@@ -4727,6 +4732,7 @@ def _client_escalation_rows() -> list[dict]:
 
     rows = []
     for row in escalations.values():
+        row.pop("_latest_snapshot_dt")
         row["affected_site_count"] = len(row.pop("affected_sites"))
         row["top_site"] = row["top_incident"]["site"]
         row["top_message"] = row["top_incident"]["message"]
