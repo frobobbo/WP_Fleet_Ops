@@ -5667,28 +5667,29 @@ def _site_trend_evidence_action(
 
 
 def _site_trend_rows(limit: int, client: str | None = None) -> list[dict]:
-    """Compare current paired evidence, optionally within one client account."""
+    """Compare paired evidence and history from one consistent database snapshot."""
     now = datetime.now(timezone.utc)
+    registry, latest_snapshots, care_checks, history = store.trend_evidence(limit, client)
     tracked_sites = [
         site
-        for site in store.list_sites()
+        for site in registry
         if client is None or (site.get("client") or "Unassigned") == client
     ]
     tracked_urls = {site["url"] for site in tracked_sites}
     care_checks_by_url = {
         row["url"]: row
-        for row in store.latest_care_checks()
+        for row in care_checks
         if row["url"] in tracked_urls
     }
     history_by_url: dict[str, list[dict]] = {}
-    for snapshot in store.recent_trend_snapshots(limit, client=client):
+    for snapshot in history:
         history_by_url.setdefault(snapshot["url"], []).append(snapshot)
     # The comparison query is bounded within the selected fleet or account, so
     # an older site's history may still be omitted even though that site is
     # monitored. Preserve an accurate inventory by backfilling only its latest
     # snapshot; the row remains a current/stale "new" trend without pretending
     # a prior comparison exists.
-    for snapshot in store.latest_dashboard():
+    for snapshot in latest_snapshots:
         if snapshot["url"] not in tracked_urls:
             continue
         history_by_url.setdefault(snapshot["url"], [snapshot])

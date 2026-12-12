@@ -161,6 +161,24 @@ class FleetOpsStore:
                 self._latest_care_checks(con),
             )
 
+    def trend_evidence(
+        self,
+        limit: int = 100,
+        client: str | None = None,
+    ) -> tuple[list[dict], list[dict], list[dict], list[dict]]:
+        """Read trend membership, paired evidence, and history from one WAL snapshot."""
+        with closing(self._connect()) as con, con:
+            # Pin even the bounded comparison and latest-only backfill to the
+            # registry read. A capture or account change between these SELECTs
+            # must not mix identities, care freshness, or score comparisons.
+            con.execute("begin")
+            return (
+                self._list_sites(con),
+                self._latest_dashboard(con),
+                self._latest_care_checks(con),
+                self._recent_trend_snapshots(con, limit, client),
+            )
+
     def health_counts(self) -> dict[str, int]:
         """Return persistence counters after proving the database is writable.
 
@@ -510,6 +528,15 @@ class FleetOpsStore:
         client: str | None = None,
     ) -> list[dict]:
         """Return bounded per-site trend history, optionally scoped by client."""
+        with closing(self._connect()) as con, con:
+            return self._recent_trend_snapshots(con, limit, client)
+
+    @staticmethod
+    def _recent_trend_snapshots(
+        con: sqlite3.Connection,
+        limit: int,
+        client: str | None,
+    ) -> list[dict]:
         # Trend comparisons need at most two observations per site. Seek that
         # pair through the history index instead of ranking all retained rows.
         sql = """
@@ -528,13 +555,12 @@ class FleetOpsStore:
         # newer activity cannot displace another account's requested comparison.
         sql += " order by sn.id desc limit ?"
         params.append(limit)
-        with closing(self._connect()) as con, con:
-            rows = []
-            for r in con.execute(sql, params):
-                d = dict(r)
-                d["alerts"] = json.loads(d.pop("alerts_json"))
-                rows.append(d)
-            return rows
+        rows = []
+        for r in con.execute(sql, params):
+            d = dict(r)
+            d["alerts"] = json.loads(d.pop("alerts_json"))
+            rows.append(d)
+        return rows
 
     def site_snapshots(self, url: str, limit: int = 25, offset: int = 0) -> list[dict]:
         """Return snapshots for a single site by URL, newest first."""

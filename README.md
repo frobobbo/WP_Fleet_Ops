@@ -293,6 +293,15 @@ removal cannot make result ranges, totals, navigation, and returned evidence
 disagree within a response. The next request sees the committed change; account
 filters, newest-first ordering, response formats, and saved evidence are unchanged.
 
+Site trends at `/api/site-trends` also read the registry, latest fleet snapshots,
+latest care checks, and bounded comparison history in one short SQLite read
+transaction. Concurrent captures, account changes, or removals cannot mix site
+membership, paired freshness, score comparisons, or coverage totals within a
+response. Latest-only backfill for sites omitted by the history limit uses that
+same state. The reader closes before trend calculation, permits concurrent WAL
+writers, and the next request sees committed changes. Account scoping, history
+limits, freshness rules, response formats, and saved observations are unchanged.
+
 Structured gaps also include `snapshot_age_hours` and `care_check_age_hours`,
 using the same UTC evaluation time and one-decimal-hour rounding as
 `/api/monitoring-coverage`. Missing or invalid source times use `null`;
