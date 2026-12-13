@@ -5915,6 +5915,7 @@ def _action_matrix_rows() -> list[dict]:
                 "info_action_count": 0,
                 "lowest_score": action["score"],
                 "latest_snapshot_at": None,
+                "_latest_snapshot_dt": None,
                 "sites": {},
             },
         )
@@ -5923,7 +5924,12 @@ def _action_matrix_rows() -> list[dict]:
         client[f"{severity}_action_count"] += 1
         client["lowest_score"] = min(client["lowest_score"], action["score"])
         captured_at = action.get("latest_snapshot_at")
-        if captured_at and (client["latest_snapshot_at"] is None or captured_at > client["latest_snapshot_at"]):
+        # Mixed SQLite/ISO spellings and UTC offsets do not sort by instant.
+        captured_dt = _parse_captured_at(captured_at)
+        if captured_dt is not None and (
+            client["_latest_snapshot_dt"] is None or captured_dt > client["_latest_snapshot_dt"]
+        ):
+            client["_latest_snapshot_dt"] = captured_dt
             client["latest_snapshot_at"] = captured_at
 
         # Display names are not unique: keep dispatch evidence on its endpoint.
@@ -5951,6 +5957,7 @@ def _action_matrix_rows() -> list[dict]:
 
     rows = []
     for client in clients.values():
+        client.pop("_latest_snapshot_dt")
         sites = list(client.pop("sites").values())
         sites.sort(
             key=lambda site: (
