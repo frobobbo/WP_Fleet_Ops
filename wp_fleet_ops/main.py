@@ -4692,10 +4692,11 @@ def api_client_digest():
     }
 
 
-def _client_escalation_rows() -> list[dict]:
+def _client_escalation_rows(actions: list[dict] | None = None) -> list[dict]:
     """Group current critical incidents by client for escalation handoffs."""
     escalations: dict[str, dict] = {}
-    for incident in (action for action in _current_actions() if action["severity"] == "critical"):
+    current_actions = actions if actions is not None else _current_actions()
+    for incident in (action for action in current_actions if action["severity"] == "critical"):
         client_name = incident.get("client") or "Unassigned"
         row = escalations.setdefault(
             client_name,
@@ -4754,12 +4755,11 @@ def _client_escalation_rows() -> list[dict]:
 
 @app.get("/api/client-escalations")
 def api_client_escalations():
-    """Return verified client escalations without hiding monitoring gaps."""
-    clients = _client_escalation_rows()
-    coverage = api_monitoring_coverage()
-    # An unfiltered coverage read always returns a payload; only an unknown
-    # explicit client filter can produce the endpoint's 404 JSONResponse.
-    assert isinstance(coverage, dict)
+    """Return escalations and coverage from one inventory snapshot and clock."""
+    now = datetime.now(timezone.utc)
+    registry, latest_snapshots, latest_care_checks = store.report_evidence()
+    clients = _client_escalation_rows(_current_actions(latest_snapshots, now, latest_care_checks))
+    coverage = _monitoring_coverage_payload(registry, latest_snapshots, latest_care_checks, now)
     monitoring_gaps = [
         {
             "name": site["name"],
@@ -4773,7 +4773,7 @@ def api_client_escalations():
         if site["coverage_status"] == "gap"
     ]
     return {
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": now.isoformat(),
         "client_count": len(clients),
         "critical_incident_count": sum(client["critical_incident_count"] for client in clients),
         "affected_site_count": sum(client["affected_site_count"] for client in clients),

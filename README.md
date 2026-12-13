@@ -290,7 +290,11 @@ paired dispatch actions, and monitoring-gap groups from this same snapshot, usin
 one evaluation time for action eligibility, coverage, and `generated_at`. This
 prevents concurrent observations or account changes from contradicting dispatch
 counts and coverage, and keeps freshness-boundary evidence from being both current
-and stale in one response. The WAL reader does not reserve the writer
+and stale in one response. `/api/client-escalations` likewise shares this reader
+and one evaluation time for critical incident grouping, account identity,
+monitoring gaps, and `generated_at`, so concurrent captures, reassignments, or
+removals cannot mix escalation and coverage states or classify freshness-boundary
+evidence as both current and stale. The WAL reader does not reserve the writer
 lock and closes before calculating results, generating reports, or rendering
 templates; the next request sees newly committed evidence.
 Account scoping, freshness rules, export formats, and saved observations are
