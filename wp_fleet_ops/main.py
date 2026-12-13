@@ -5926,8 +5926,9 @@ def _action_matrix_rows() -> list[dict]:
         if captured_at and (client["latest_snapshot_at"] is None or captured_at > client["latest_snapshot_at"]):
             client["latest_snapshot_at"] = captured_at
 
+        # Display names are not unique: keep dispatch evidence on its endpoint.
         site = client["sites"].setdefault(
-            action["site"],
+            action["url"],
             {
                 "site": action["site"],
                 "url": action["url"],
@@ -5957,6 +5958,7 @@ def _action_matrix_rows() -> list[dict]:
                 -site["open_action_count"],
                 site["score"],
                 site["site"].lower(),
+                site["url"],
             )
         )
         client["site_count"] = len(sites)
