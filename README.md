@@ -285,7 +285,12 @@ one evaluation time, so evidence crossing the freshness boundary cannot be both
 current and stale within the same response. Concurrent captures, reassignments,
 or removals cannot contradict the returned incident and monitoring inventories.
 A concurrent capture, account change, or site removal cannot split those reads
-across different database states. The WAL reader does not reserve the writer
+across different database states. `/api/action-matrix` also reads its registry,
+paired dispatch actions, and monitoring-gap groups from this same snapshot, using
+one evaluation time for action eligibility, coverage, and `generated_at`. This
+prevents concurrent observations or account changes from contradicting dispatch
+counts and coverage, and keeps freshness-boundary evidence from being both current
+and stale in one response. The WAL reader does not reserve the writer
 lock and closes before calculating results, generating reports, or rendering
 templates; the next request sees newly committed evidence.
 Account scoping, freshness rules, export formats, and saved observations are

@@ -5899,11 +5899,11 @@ def api_site_trends(limit: int = 100, client: str | None = None):
     }
 
 
-def _action_matrix_rows() -> list[dict]:
+def _action_matrix_rows(actions: list[dict] | None = None) -> list[dict]:
     """Group open actions by client and site for dispatch planning."""
     severity_rank = {"critical": 0, "warning": 1, "info": 2}
     clients: dict[str, dict] = {}
-    for action in _current_actions():
+    for action in actions if actions is not None else _current_actions():
         client_name = action.get("client") or "Unassigned"
         client = clients.setdefault(
             client_name,
@@ -5985,12 +5985,11 @@ def _action_matrix_rows() -> list[dict]:
 
 @app.get("/api/action-matrix")
 def api_action_matrix():
-    """Return grouped actions and paired monitoring gaps for dispatch planning."""
-    clients = _action_matrix_rows()
-    coverage = api_monitoring_coverage()
-    # An unfiltered coverage read always returns a payload; only an unknown
-    # explicit client filter can produce the endpoint's 404 JSONResponse.
-    assert isinstance(coverage, dict)
+    """Return dispatch and coverage from one inventory snapshot and clock."""
+    now = datetime.now(timezone.utc)
+    registry, latest_snapshots, latest_care_checks = store.report_evidence()
+    clients = _action_matrix_rows(_current_actions(latest_snapshots, now, latest_care_checks))
+    coverage = _monitoring_coverage_payload(registry, latest_snapshots, latest_care_checks, now)
     monitoring_clients = _client_monitoring_gap_rows(coverage["sites"])
     critical_action_count = sum(client["critical_action_count"] for client in clients)
     open_action_count = sum(client["open_action_count"] for client in clients)
@@ -5999,7 +5998,7 @@ def api_action_matrix():
         "yellow" if not coverage["tracked_site_count"] or open_action_count or monitoring_gap_count else "green"
     )
     return {
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": now.isoformat(),
         "status": status,
         "tracked_client_count": len({site["client"] for site in coverage["sites"]}),
         "client_count": len(clients),
