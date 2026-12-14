@@ -1848,12 +1848,27 @@ def _client_monitoring_gap_rows(coverage_sites: list[dict]) -> list[dict]:
 
 
 @app.get("/api/client-workload")
-def api_client_workload():
-    """Return account workload and coverage from one inventory snapshot and clock."""
+def api_client_workload(client: str | None = None):
+    """Return scoped workload and coverage from one inventory snapshot and clock."""
     now = datetime.now(timezone.utc)
+    normalized_client = _normalize_client_filter(client)
     registry, latest_snapshots, latest_care_checks = store.report_evidence()
-    clients = _client_workload_rows(_current_actions(latest_snapshots, now, latest_care_checks))
-    coverage = _monitoring_coverage_payload(registry, latest_snapshots, latest_care_checks, now)
+    tracked_sites = [
+        site
+        for site in registry
+        if normalized_client is None
+        or (site.get("client") or "Unassigned") == normalized_client
+    ]
+    if normalized_client is not None and not tracked_sites:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No tracked sites found for client '{normalized_client}'.",
+        )
+    tracked_urls = {site["url"] for site in tracked_sites}
+    snapshots = [row for row in latest_snapshots if row["url"] in tracked_urls]
+    care_checks = [check for check in latest_care_checks if check["url"] in tracked_urls]
+    clients = _client_workload_rows(_current_actions(snapshots, now, care_checks))
+    coverage = _monitoring_coverage_payload(tracked_sites, snapshots, care_checks, now)
     monitoring_clients = _client_monitoring_gap_rows(coverage["sites"])
     critical_action_count = sum(client["critical_action_count"] for client in clients)
     open_action_count = sum(client["open_action_count"] for client in clients)
@@ -1863,6 +1878,7 @@ def api_client_workload():
     )
     return {
         "generated_at": now.isoformat(),
+        "client": normalized_client,
         "status": status,
         "tracked_client_count": len({site["client"] for site in coverage["sites"]}),
         "client_count": len(clients),
