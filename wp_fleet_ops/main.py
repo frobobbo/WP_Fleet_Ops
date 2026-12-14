@@ -4769,12 +4769,27 @@ def _client_escalation_rows(actions: list[dict] | None = None) -> list[dict]:
 
 
 @app.get("/api/client-escalations")
-def api_client_escalations():
-    """Return escalations and coverage from one inventory snapshot and clock."""
+def api_client_escalations(client: str | None = None):
+    """Return scoped escalations and coverage from one inventory snapshot and clock."""
     now = datetime.now(timezone.utc)
+    normalized_client = _normalize_client_filter(client)
     registry, latest_snapshots, latest_care_checks = store.report_evidence()
-    clients = _client_escalation_rows(_current_actions(latest_snapshots, now, latest_care_checks))
-    coverage = _monitoring_coverage_payload(registry, latest_snapshots, latest_care_checks, now)
+    tracked_sites = [
+        site
+        for site in registry
+        if normalized_client is None
+        or (site.get("client") or "Unassigned") == normalized_client
+    ]
+    if normalized_client is not None and not tracked_sites:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No tracked sites found for client '{normalized_client}'.",
+        )
+    tracked_urls = {site["url"] for site in tracked_sites}
+    snapshots = [row for row in latest_snapshots if row["url"] in tracked_urls]
+    care_checks = [check for check in latest_care_checks if check["url"] in tracked_urls]
+    clients = _client_escalation_rows(_current_actions(snapshots, now, care_checks))
+    coverage = _monitoring_coverage_payload(tracked_sites, snapshots, care_checks, now)
     monitoring_gaps = [
         {
             "name": site["name"],
@@ -4789,6 +4804,7 @@ def api_client_escalations():
     ]
     return {
         "generated_at": now.isoformat(),
+        "client": normalized_client,
         "client_count": len(clients),
         "critical_incident_count": sum(client["critical_incident_count"] for client in clients),
         "affected_site_count": sum(client["affected_site_count"] for client in clients),
