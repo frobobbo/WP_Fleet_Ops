@@ -294,7 +294,11 @@ and stale in one response. `/api/client-escalations` likewise shares this reader
 and one evaluation time for critical incident grouping, account identity,
 monitoring gaps, and `generated_at`, so concurrent captures, reassignments, or
 removals cannot mix escalation and coverage states or classify freshness-boundary
-evidence as both current and stale. The WAL reader does not reserve the writer
+evidence as both current and stale. `/api/client-workload` likewise uses the same
+snapshot and evaluation time for grouped actions, account identities, monitoring
+gaps, coverage totals, and `generated_at`, so concurrent captures or registry
+changes cannot contradict workload and coverage or split freshness decisions.
+The WAL reader does not reserve the writer
 lock and closes before calculating results, generating reports, or rendering
 templates; the next request sees newly committed evidence.
 Account scoping, freshness rules, export formats, and saved observations are
